@@ -828,6 +828,7 @@ pub fn applied_code(state: &mut ShopState, code: &str, currency: &str) -> Value 
     json!({
         "__typename": "SubscriptionAppliedCodeDiscount",
         "id": id,
+        "createdAt": created_at,
         "redeemCode": code.trim(),
         "rejectionReason": reason,
         "lsfManual": manual,

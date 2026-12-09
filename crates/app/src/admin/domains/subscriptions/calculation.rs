@@ -90,6 +90,7 @@ fn calculated_line(
     input: &Map<String, Value>,
     currency: &str,
     existing: &[Value],
+    existing_discounts: &[Value],
     path: &[&str],
     diagnostics: &mut Vec<Value>,
     errors: &mut Vec<UserError>,
@@ -115,22 +116,27 @@ fn calculated_line(
         ));
         return None;
     }
-    let id = match text(line, "id") {
-        Some(id)
-            if existing
-                .iter()
-                .any(|known| known.get("id").and_then(Value::as_str) == Some(id)) =>
+    let (id, existing_created_at) = match text(line, "id") {
+        Some(id) => match existing
+            .iter()
+            .find(|known| known.get("id").and_then(Value::as_str) == Some(id))
         {
-            id.to_string()
-        }
-        Some(_) => {
-            errors.push(model::invalid_error(
-                &input_path(path, &[kind, "id"]),
-                "Line does not exist",
-            ));
-            return None;
-        }
-        None => model::uuid_gid(state, "SubscriptionLine"),
+            Some(known) => (
+                id.to_string(),
+                known
+                    .get("createdAt")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            ),
+            None => {
+                errors.push(model::invalid_error(
+                    &input_path(path, &[kind, "id"]),
+                    "Line does not exist",
+                ));
+                return None;
+            }
+        },
+        None => (model::uuid_gid(state, "SubscriptionLine"), None),
     };
     let fields = if kind == "customLine" {
         value::object(json!({
@@ -169,7 +175,10 @@ fn calculated_line(
         ));
         return None;
     }
-    let made = model::line_record(state, id.clone(), fields, quantity, price, line, currency);
+    let mut made = model::line_record(state, id.clone(), fields, quantity, price, line, currency);
+    if let Some(created_at) = existing_created_at {
+        made["createdAt"] = json!(created_at);
+    }
     for discount in objects(line.get("discounts")) {
         if let Some(manual) = calculated_discount(
             state,
@@ -177,6 +186,7 @@ fn calculated_line(
             "LINE_ITEM",
             currency,
             (false, vec![id.clone()]),
+            existing_discounts,
         ) {
             discounts.push(manual);
         }
@@ -193,6 +203,7 @@ fn calculated_discount(
     target: &str,
     currency: &str,
     entitled: (bool, Vec<String>),
+    existing: &[Value],
 ) -> Option<Value> {
     let given = object(input.get("value"));
     let value = if let Some(percentage) = given.get("percentage").and_then(Value::as_i64) {
@@ -205,14 +216,25 @@ fn calculated_discount(
             "appliesOnEachItem": fixed.get("appliesOnEachItem").and_then(Value::as_bool).unwrap_or(false),
         })
     };
-    let id = text(input, "id")
-        .map(str::to_string)
-        .unwrap_or_else(|| model::uuid_gid(state, "SubscriptionManualDiscount"));
+    let (id, created_at) = match text(input, "id") {
+        Some(id) => {
+            let created_at = existing
+                .iter()
+                .find(|known| known.get("id").and_then(Value::as_str) == Some(id))
+                .and_then(|known| known.get("createdAt").and_then(Value::as_str))
+                .map(str::to_string)
+                .unwrap_or_else(|| state.timestamp());
+            (id.to_string(), created_at)
+        }
+        None => (
+            model::uuid_gid(state, "SubscriptionManualDiscount"),
+            state.timestamp(),
+        ),
+    };
     let limit = input
         .get("recurringCycleLimit")
         .and_then(Value::as_i64)
         .filter(|limit| *limit > 0);
-    let created_at = state.timestamp();
     Some(manual_discount(
         id,
         &created_at,
@@ -335,6 +357,7 @@ fn calculate(
             }
         }
     }
+    let existing_discounts = model::discounts(&record);
     let mut line_discounts = Vec::new();
     if let Some(given) = input.get("lines").filter(|value| !value.is_null()) {
         let existing = lines(&record);
@@ -346,6 +369,7 @@ fn calculate(
                 line,
                 &currency,
                 &existing,
+                &existing_discounts,
                 &input_path(path, &["lines", &index]),
                 &mut diagnostics,
                 &mut errors,
@@ -380,8 +404,14 @@ fn calculate(
             .collect();
         for discount in objects(Some(manual)) {
             if let Some(order) = discount.get("orderDiscount").and_then(Value::as_object)
-                && let Some(made) =
-                    calculated_discount(state, order, "LINE_ITEM", &currency, (true, Vec::new()))
+                && let Some(made) = calculated_discount(
+                    state,
+                    order,
+                    "LINE_ITEM",
+                    &currency,
+                    (true, Vec::new()),
+                    &existing_discounts,
+                )
             {
                 discounts.push(made);
             }
@@ -392,6 +422,7 @@ fn calculate(
                     "SHIPPING_LINE",
                     &currency,
                     (true, Vec::new()),
+                    &existing_discounts,
                 )
             {
                 discounts.push(made);

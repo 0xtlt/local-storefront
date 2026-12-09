@@ -365,18 +365,22 @@ MERCHANT_READ instead. Removed in API version 2027-01." 2027-01 removes them; it
   Shopify does not say what it answers for such a definition in 2027-01: lsf reads the
   deprecation reason as the mapping.
 
-The rest of what 2027-01 changes needs no code but two adapters: `QueryRoot.automaticDiscounts`,
+The rest of what 2027-01 changes needs eight more adapters in `V2027_01` (one `Typename`, one
+`Field`, and six `Payload` adapters): `QueryRoot.automaticDiscounts`,
 `Mutation.marketCurrencySettingsUpdate`, `StandardMetaobjectDefinitionFieldTemplate
 .visibleToStorefrontApi` and the collection sources' `metafieldInteger` are removed (refused by
 the schema; a condition made with it in 2026-10 reads in 2027-01 as the
 `CollectionSourceInclusionConditionMetafieldInt` that "replaces this one entirely", through a
-`Typename` adapter and a `Field` one for its `value`, a `String` there); `InventoryItemMeasurement.packedDimensions: InventoryItemPackedDimensions!` and
+`Typename` adapter and a `Field` one for its `value`, a `String` there);
+`InventoryItemMeasurement.packedDimensions: InventoryItemPackedDimensions!` and
 `Mutation.appDowngradeAccessScopes` are added (the first answered with a default, reported in
 `extensions.lsf.defaulted`; the second simulated, registered like any mutation: only 2027-01
-reaches it); new `MarketUserErrorCode` values; and the 2027-01 RC batch mutations/topics and
-webhook payload additions (`rollouts/*` `change_type`/`change_types`, `shop/update`
-`market_driven_shipping`, adapted via `Adapter::Payload`). `mise run admin:version`
-prints this list for a new version.
+reaches it); new `MarketUserErrorCode` values; the 2027-01 RC batch mutations and
+`identityProviderSubjectDelete` (in `NOT_SIMULATED_YET`, answering `LSF_NOT_SIMULATED`) and
+batch webhook topics (in `NOT_BUILT_YET`); and webhook payload additions (`rollouts/create` and
+`rollouts/update` `change_types`, `rollouts/resource_change_{added,removed,updated}`
+`change_type`, and `shop/update` `market_driven_shipping`, adapted via six `Adapter::Payload`
+entries). `mise run admin:version` prints this list for a new version.
 
 A **rename** would be declared the same way. Were 2027-01 to rename `Product.bodyHtml` to
 `Product.descriptionMarkup` and the `ProductInput.bodyHtml` field with it:

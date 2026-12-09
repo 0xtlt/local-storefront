@@ -124,6 +124,9 @@ fn insert_after(payload: &mut Value, after: &str, key: &str, value: Value) {
 }
 
 /// `rollouts/create` and `rollouts/update` in 2027-01: add `change_types` after `schedule`.
+///
+/// The payload adapter only sees the webhook payload (not the rollout's resource changes), so
+/// `change_types: []` is lsf's conservative fallback.
 fn rollout_payload_2027_01(payload: &mut Value) {
     insert_after(payload, "schedule", "change_types", json!([]));
 }
