@@ -3023,8 +3023,11 @@ fn metaobject_definition_analytics_queryable_capability_in_2027_01() {
         json!({"eligible": true, "enabled": true})
     );
 
-    // 7. Eligible `list.*` field types (`list.single_line_text_field`, `list.number_integer`,
-    // `list.number_decimal`) make a definition eligible, while `money`, `metaobject_reference`,
+    // 7. Eligible `list.*` field types make a definition eligible (this GraphQL test exercises
+    // `list.single_line_text_field`, and
+    // `metaobjects::tests::analytics_queryable_allowlist_matches_shopify_types` covers all 4
+    // eligible `list.*` types: `list.single_line_text_field`, `list.multi_line_text_field`,
+    // `list.number_integer`, and `list.number_decimal`), whereas `money`, `metaobject_reference`,
     // and `variant_reference` do not.
     let list_def = run_version(
         &mut shop,

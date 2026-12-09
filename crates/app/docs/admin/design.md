@@ -373,11 +373,13 @@ the schema; a condition made with it in 2026-10 reads in 2027-01 as the
 `CollectionSourceInclusionConditionMetafieldInt` that "replaces this one entirely", through a
 `Typename` adapter and a `Field` one for its `value`, a `String` there);
 `InventoryItemMeasurement.packedDimensions: InventoryItemPackedDimensions!` and
-`Mutation.appDowngradeAccessScopes` are added (the first answered with a default, reported in
-`extensions.lsf.defaulted`; the second simulated, registered like any mutation: only 2027-01
-reaches it); new `MarketUserErrorCode` values; the 2027-01 RC batch mutations and
-`identityProviderSubjectDelete` (in `NOT_SIMULATED_YET`, answering `LSF_NOT_SIMULATED`) and
-batch webhook topics (in `NOT_BUILT_YET`); and webhook payload additions (`rollouts/create` and
+`Mutation.appDowngradeAccessScopes` are added (the first stored under
+`measurement.lsfPackedDimensions` and computed/resolved without defaulting; the second simulated,
+registered like any mutation: only 2027-01 reaches it); free shipping discount mutations reject
+`DiscountCountriesInput.includeRestOfWorld: true` with `BAD_REQUEST` from 2027-01 on;
+new `MarketUserErrorCode` values; `identityProviderSubjectDelete` (simulated); the 2027-01 RC
+batch mutations (in `NOT_SIMULATED_YET`, answering `LSF_NOT_SIMULATED`) and batch webhook topics
+(in `NOT_BUILT_YET`); and webhook payload additions (`rollouts/create` and
 `rollouts/update` `change_types`, `rollouts/resource_change_{added,removed,updated}`
 `change_type`, and `shop/update` `market_driven_shipping`, adapted via six `Adapter::Payload`
 entries). `mise run admin:version` prints this list for a new version.

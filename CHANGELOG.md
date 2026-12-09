@@ -3,6 +3,74 @@
 What changed in each version of `lsf`, for someone who uses it. The section of a version is
 what its [GitHub release](https://github.com/0xtlt/local-storefront/releases) says.
 
+## 0.3.3 - 2026-12-09
+
+Shopify `2027-01` Release Candidate support across the Admin API, Partner API, Function APIs,
+webhooks, file directories, and UI extensions (`shopify.appEvents`), with schemas refreshed from
+`@shopify/dev-mcp@1.19.3` (#364) and UI extensions updated to `@shopify/ui-extensions@2027.1.0-rc.8`
+(#363, #365, #366, #367; batch mutations are not simulated yet). `2027-01` RC is ready for use via
+`--admin-versions 2026-10,2027-01` and extension `api_version = "2027-01"`, while `2026-10`
+remains the default API version until `2027-01` becomes stable.
+
+### Added
+
+- **Refreshed `2026-10` and `2027-01` RC schemas and webhook payloads** (#364). Updated the
+  Admin, Partner, and Function API schemas, access scopes (`read_batches`, `write_batches`),
+  search filters, webhook topics, and example payloads from `@shopify/dev-mcp@1.19.3`. Added
+  versioned Partner API `2027-01` schema selection (`ThemeSale.shopEmail`), populated newly added
+  `createdAt` fields on `App`, `AppInstallation`, `AndroidApplication`, `AppleApplication`,
+  `CustomerPaymentMethod`, `SubscriptionAppliedCodeDiscount`, `SubscriptionLine`, and
+  `SubscriptionManualDiscount`, and aligned webhook payloads (`admin_graphql_api_id` on
+  `app/scopes_update`, `customers/data_request`, `customers/redact`, `disputes/*`, and
+  `domains/*`; `product_id`/`publication_id` on `product_publications/delete`; and `2027-01`
+  adapters for `rollouts/*` and `shop/update`).
+- **`shopify.appEvents.emit()` for `2027-01` UI extensions and App Bridge** (#363). Checkout UI
+  extensions (including thank-you and address autocomplete), Customer Account UI extensions, and
+  App Bridge now support `shopify.appEvents.emit(eventHandle, attributes?)` (gated to `2027-01`+
+  for extensions, matching `@shopify/ui-extensions@2027.1.0-rc.8` and
+  `@shopify/app-bridge-types@0.7.5`). Validates handles and attributes, blocks protected customer
+  data in attributes, enforces per-extension token-bucket rate limiting (20 burst, 2/sec), and
+  propagates `applyTrackingConsentChange` page-wide across mounted frames.
+- **`2027-01` file directories and path operations** (#365). Supports `fileCreate` with
+  `contentType: DIRECTORY` and `parentDirectoryId`/`parentDirectoryPath`, `File` interface
+  `name`/`path`/`parentDirectoryId` fields, `Directory.files`, `fileByIdentifier` (`id` or
+  `path`), `filesCount`, `fileUpdate` lookup by `id` or `path` with cascading path updates on
+  directory renames/moves, `fileDelete(paths:)`, directory search filters, and `2027-01`
+  `FilesErrorCode` validation, while keeping `Directory` hidden from `2026-10`.
+- **Persisted `InventoryItemMeasurement.packedDimensions`** (#366). Stores and resolves
+  `packedDimensions` (`length`, `width`, `height`, `unit`) without defaulting across
+  `inventoryItemUpdate`, `productVariantsBulkCreate`, `productVariantsBulkUpdate`, `productSet`,
+  and `productDuplicate`, validating negative values and returning zero values in the shop's
+  dimension unit when unset.
+- **`2027-01` Admin API additions across orders, drafts, store credit, subscriptions, metaobjects,
+  identity, and rollouts** (#367):
+  - `orderCreate` resolves `lineItems[].variantIdentifier` by `id` or `customId` (`id`-type
+    `PRODUCTVARIANT` metafield).
+  - Draft orders (`draftOrderCreate`, `draftOrderUpdate`, `draftOrderCalculate`) accept
+    `sellingPlanId` on variant lines, resolve `sellingPlanApplication` (with `computedPrice`),
+    enforce selling plan / B2B / price-override rules, and reject `draftOrderComplete` when a
+    line has a selling plan.
+  - `storeCreditAccountCredit` and `storeCreditAccountDebit` persist `note` (enforcing the
+    5,000-character limit with `NOTE_TOO_LONG`) and expose it on `StoreCreditAccountTransaction`.
+  - Selling plan recurring billing policies and subscription contracts persist and resolve
+    `paymentConfiguration.allowStoreCredit` and enforce eligibility on draft commit, atomic
+    create, and calculation.
+  - `FulfillmentOrderDestination.provinceCode` resolves from the shipping address without
+    defaulting.
+  - `MetaobjectCapabilities.analyticsQueryable` computes `eligible` against Shopify's field-type
+    allowlist, persists `enabled`, and returns `CAPABILITY_NOT_ELIGIBLE` when enabling on an
+    ineligible definition.
+  - `identityProviderSubjectDelete` simulates unlinking customer identity provider subjects, and
+    `RolloutChange.applyResult` resolves across concrete `RolloutChange` types.
+
+### Changed
+
+- **Free shipping discounts reject `includeRestOfWorld: true` in `2027-01`+** (#366).
+  `discountAutomaticFreeShippingCreate`, `discountAutomaticFreeShippingUpdate`,
+  `discountCodeFreeShippingCreate`, and `discountCodeFreeShippingUpdate` return a `BAD_REQUEST`
+  GraphQL error when `includeRestOfWorld: true` is passed on `2027-01`+, while preserving
+  existing `2026-10` behavior.
+
 ## 0.3.2 - 2026-11-26
 
 Six Admin API parity improvements with Shopify 2026-10: `ProductVariant` is `Publishable` (#353),
