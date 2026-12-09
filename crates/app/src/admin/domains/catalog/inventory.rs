@@ -64,7 +64,32 @@ pub fn register(registry: &mut Registry) {
         .mutation("inventoryDeactivate", deactivate)
         .mutation("inventoryBulkToggleActivation", bulk_toggle_activation)
         .mutation("inventoryItemUpdate", item_update)
-        .field("InventoryAdjustmentGroup", "changes", group_changes);
+        .field("InventoryAdjustmentGroup", "changes", group_changes)
+        .field(
+            "InventoryItemMeasurement",
+            "packedDimensions",
+            packed_dimensions,
+        );
+}
+
+/// `InventoryItemMeasurement.packedDimensions` (added in 2027-01): reads persisted dimensions from
+/// `lsfPackedDimensions`, or returns zero values in the shop's unit when unset.
+fn packed_dimensions(
+    r: &ShopResolver<'_>,
+    ctx: &FieldContext<'_>,
+    object: &Obj,
+) -> Result<Output<Obj>, FieldError> {
+    let dimensions = r
+        .map_of(object)
+        .and_then(|measurement| measurement.get(records::PACKED_DIMENSIONS_KEY))
+        .cloned()
+        .unwrap_or_else(|| {
+            records::zero_packed_dimensions(records::packed_dimensions_unit(r.state()))
+        });
+    Ok(Output::Object(Obj::built(
+        ctx.ty().named(),
+        value::object(dimensions),
+    )))
 }
 
 /// The reasons an inventory change takes (shopify.dev, "Manage inventory quantities and
@@ -1171,6 +1196,7 @@ fn item_update(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Va
             "Cost must be greater than or equal to 0",
         ));
     }
+    records::check_packed_dimensions(&input, &["input"], None, &mut errors);
     if !errors.is_empty() {
         return Ok(payload(json!({"inventoryItem": null}), &errors));
     }

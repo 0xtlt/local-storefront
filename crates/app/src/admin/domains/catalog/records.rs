@@ -108,6 +108,67 @@ pub fn weight_unit(state: &ShopState) -> String {
     }
 }
 
+/// Key on `InventoryItem.measurement` storing 2027-01 `packedDimensions` without introducing
+/// a non-2026-10 field onto the record shape (the shape checker skips `lsf*` keys).
+pub const PACKED_DIMENSIONS_KEY: &str = "lsfPackedDimensions";
+
+/// The `InventoryItemPackedDimensionsUnit` matching the shop's `weightUnit`: imperial
+/// (`POUNDS`/`OUNCES`) uses `INCHES`, metric (`KILOGRAMS`/`GRAMS`) uses `CENTIMETERS`.
+pub fn packed_dimensions_unit(state: &ShopState) -> &'static str {
+    match state.shop().and_then(|shop| field(shop, "weightUnit")) {
+        Some("POUNDS" | "OUNCES") => "INCHES",
+        _ => "CENTIMETERS",
+    }
+}
+
+/// Unset `InventoryItemPackedDimensions`: zero values in `unit`.
+pub fn zero_packed_dimensions(unit: &str) -> Value {
+    json!({
+        "length": 0.0,
+        "width": 0.0,
+        "height": 0.0,
+        "unit": unit,
+    })
+}
+
+/// Checks `measurement.packedDimensions` on an `InventoryItemInput`, reporting a user error for
+/// any negative or non-finite dimension.
+pub fn check_packed_dimensions(
+    input: &Map<String, Value>,
+    prefix: &[&str],
+    code: Option<&str>,
+    errors: &mut Vec<UserError>,
+) {
+    let Some(packed) = input
+        .get("measurement")
+        .and_then(|measurement| measurement.get("packedDimensions"))
+        .and_then(Value::as_object)
+    else {
+        return;
+    };
+    for axis in ["length", "width", "height"] {
+        if packed
+            .get(axis)
+            .and_then(Value::as_f64)
+            .is_some_and(|value| !value.is_finite() || value < 0.0)
+        {
+            let mut path = prefix.to_vec();
+            path.extend(["measurement", "packedDimensions", axis]);
+            let mut error = UserError::new(
+                &path,
+                format!(
+                    "{} must be greater than or equal to 0",
+                    value::humanize(axis)
+                ),
+            );
+            if let Some(code) = code {
+                error = error.code(code);
+            }
+            errors.push(error);
+        }
+    }
+}
+
 /// The GID of a new inventory level of an item: `InventoryLevel/<n>?inventory_item_id=<item>`,
 /// as Shopify writes it.
 fn new_level_gid(state: &mut ShopState, item: &str) -> String {
@@ -333,30 +394,56 @@ pub fn apply_inventory_item(record: &mut Record, input: &Map<String, Value>, cur
     {
         record.insert("countryHarmonizedSystemCodes".into(), json!(codes));
     }
-    if let Some(weight) = input
-        .get("measurement")
-        .and_then(|measurement| measurement.get("weight"))
-        .and_then(Value::as_object)
-    {
-        let measurement = record
-            .entry("measurement")
-            .or_insert_with(|| json!({}))
-            .as_object_mut();
-        if let Some(measurement) = measurement {
-            let current = measurement
-                .get("weight")
-                .cloned()
-                .unwrap_or_else(|| json!({"unit": "KILOGRAMS", "value": 0.0}));
-            let unit = weight
-                .get("unit")
-                .cloned()
-                .unwrap_or_else(|| current.get("unit").cloned().unwrap_or(json!("KILOGRAMS")));
-            let amount = weight
-                .get("value")
-                .and_then(Value::as_f64)
-                .or_else(|| current.get("value").and_then(Value::as_f64))
-                .unwrap_or(0.0);
-            measurement.insert("weight".into(), json!({"unit": unit, "value": amount}));
+    if let Some(measurement_input) = input.get("measurement").and_then(Value::as_object) {
+        if let Some(weight) = measurement_input.get("weight").and_then(Value::as_object) {
+            let measurement = record
+                .entry("measurement")
+                .or_insert_with(|| json!({}))
+                .as_object_mut();
+            if let Some(measurement) = measurement {
+                let current = measurement
+                    .get("weight")
+                    .cloned()
+                    .unwrap_or_else(|| json!({"unit": "KILOGRAMS", "value": 0.0}));
+                let unit = weight
+                    .get("unit")
+                    .cloned()
+                    .unwrap_or_else(|| current.get("unit").cloned().unwrap_or(json!("KILOGRAMS")));
+                let amount = weight
+                    .get("value")
+                    .and_then(Value::as_f64)
+                    .or_else(|| current.get("value").and_then(Value::as_f64))
+                    .unwrap_or(0.0);
+                measurement.insert("weight".into(), json!({"unit": unit, "value": amount}));
+            }
+        }
+        if let Some(packed) = measurement_input
+            .get("packedDimensions")
+            .and_then(Value::as_object)
+        {
+            let measurement = record
+                .entry("measurement")
+                .or_insert_with(|| json!({}))
+                .as_object_mut();
+            if let Some(measurement) = measurement {
+                let axis = |name: &str| {
+                    let value = packed.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+                    if value == 0.0 { 0.0 } else { value }
+                };
+                let unit = packed
+                    .get("unit")
+                    .and_then(Value::as_str)
+                    .unwrap_or("CENTIMETERS");
+                measurement.insert(
+                    PACKED_DIMENSIONS_KEY.into(),
+                    json!({
+                        "length": axis("length"),
+                        "width": axis("width"),
+                        "height": axis("height"),
+                        "unit": unit,
+                    }),
+                );
+            }
         }
     }
 }

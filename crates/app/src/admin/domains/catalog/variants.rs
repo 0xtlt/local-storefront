@@ -312,6 +312,11 @@ pub fn check_fields(input: &Map<String, Value>, path: &[String], errors: &mut Ve
             Some(_) => {}
         }
     }
+    if let Some(item) = input.get("inventoryItem").and_then(Value::as_object) {
+        let mut prefix: Vec<&str> = path.iter().map(String::as_str).collect();
+        prefix.push("inventoryItem");
+        records::check_packed_dimensions(item, &prefix, Some("GREATER_THAN_OR_EQUAL_TO"), errors);
+    }
 }
 
 /// The cents of a `Money` input, written as a string or a number.

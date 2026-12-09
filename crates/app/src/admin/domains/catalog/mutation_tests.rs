@@ -2489,3 +2489,324 @@ fn a_gift_card_is_found_by_the_day_it_expires_in_the_shop() {
     assert!(found(&mut shop, "expires_on:2030-06-01"));
     assert!(!found(&mut shop, "expires_on:2030-05-31"));
 }
+
+#[test]
+fn inventory_item_packed_dimensions_persist_update_clear_and_read_back_without_defaulting() {
+    use crate::admin::graphql::{self, Request};
+    use crate::admin::resolve::{Registry, ShopResolver};
+    use crate::admin::version::ApiVersion;
+
+    let run_version = |shop: &mut ShopState, version: &str, query: &str, variables: Value| {
+        let version = ApiVersion::get(version).unwrap();
+        let mut resolver = ShopResolver::new(shop, Registry::standard()).with_version(version);
+        let mut answer = graphql::run(
+            version.schema(),
+            &mut resolver,
+            &Request::new(query).with_variables(variables),
+            None,
+        );
+        answer.extensions.extend(resolver.extensions());
+        answer.extensions.remove("cost");
+        answer.to_json()
+    };
+
+    let mut shop = demo();
+    let (item, _, _) = first_level(&shop, "canvas-tote-bag");
+
+    let read_query = r#"query($id: ID!) {
+        inventoryItem(id: $id) {
+            id
+            measurement {
+                weight { unit value }
+                packedDimensions { length width height unit }
+            }
+        }
+    }"#;
+
+    // Seeded items return zero dimensions without triggering `extensions.lsf.defaulted`.
+    let initial = run_version(&mut shop, "2027-01", read_query, json!({"id": item}));
+    assert!(initial.get("errors").is_none(), "{initial}");
+    assert!(initial.get("extensions").is_none(), "{initial}");
+    assert_eq!(
+        initial["data"]["inventoryItem"]["measurement"]["packedDimensions"],
+        json!({"length": 0.0, "width": 0.0, "height": 0.0, "unit": "CENTIMETERS"})
+    );
+
+    // Writing CENTIMETERS persists and reads back without defaulting.
+    let update_query = r#"mutation($id: ID!, $input: InventoryItemInput!) {
+        inventoryItemUpdate(id: $id, input: $input) {
+            inventoryItem {
+                sku
+                measurement {
+                    weight { unit value }
+                    packedDimensions { length width height unit }
+                }
+            }
+            userErrors { field message }
+        }
+    }"#;
+    let cm = run_version(
+        &mut shop,
+        "2027-01",
+        update_query,
+        json!({
+            "id": item,
+            "input": {
+                "measurement": {
+                    "packedDimensions": {
+                        "length": 30.5,
+                        "width": 20.0,
+                        "height": 10.25,
+                        "unit": "CENTIMETERS",
+                    }
+                }
+            }
+        }),
+    );
+    assert!(cm.get("extensions").is_none(), "{cm}");
+    assert_eq!(
+        ok(&cm, "inventoryItemUpdate")["inventoryItem"]["measurement"]["packedDimensions"],
+        json!({"length": 30.5, "width": 20.0, "height": 10.25, "unit": "CENTIMETERS"})
+    );
+
+    // Updating to INCHES replaces values and unit.
+    let inches = run_version(
+        &mut shop,
+        "2027-01",
+        update_query,
+        json!({
+            "id": item,
+            "input": {
+                "measurement": {
+                    "packedDimensions": {
+                        "length": 12.0,
+                        "width": 8.5,
+                        "height": 4.0,
+                        "unit": "INCHES",
+                    }
+                }
+            }
+        }),
+    );
+    assert!(inches.get("extensions").is_none(), "{inches}");
+    assert_eq!(
+        ok(&inches, "inventoryItemUpdate")["inventoryItem"]["measurement"]["packedDimensions"],
+        json!({"length": 12.0, "width": 8.5, "height": 4.0, "unit": "INCHES"})
+    );
+
+    // Omitting `packedDimensions` or passing `null` leaves existing values unchanged.
+    let weight_only = run_version(
+        &mut shop,
+        "2027-01",
+        update_query,
+        json!({
+            "id": item,
+            "input": {
+                "measurement": {
+                    "weight": {"unit": "GRAMS", "value": 450.0},
+                    "packedDimensions": null,
+                }
+            }
+        }),
+    );
+    assert!(weight_only.get("extensions").is_none(), "{weight_only}");
+    let measurement = &ok(&weight_only, "inventoryItemUpdate")["inventoryItem"]["measurement"];
+    assert_eq!(
+        measurement["weight"],
+        json!({"unit": "GRAMS", "value": 450.0})
+    );
+    assert_eq!(
+        measurement["packedDimensions"],
+        json!({"length": 12.0, "width": 8.5, "height": 4.0, "unit": "INCHES"})
+    );
+
+    // Negative dimensions are rejected with a userError and do not modify the record.
+    let before = shop.clone();
+    shop.take_events();
+    let negative = run_version(
+        &mut shop,
+        "2027-01",
+        update_query,
+        json!({
+            "id": item,
+            "input": {
+                "measurement": {
+                    "packedDimensions": {
+                        "length": -1.0,
+                        "width": 5.0,
+                        "height": 2.0,
+                        "unit": "INCHES",
+                    }
+                }
+            }
+        }),
+    );
+    assert!(negative.get("errors").is_none(), "{negative}");
+    assert_eq!(
+        negative["data"]["inventoryItemUpdate"]["inventoryItem"],
+        Value::Null
+    );
+    assert_eq!(
+        negative["data"]["inventoryItemUpdate"]["userErrors"][0]["field"],
+        json!(["input", "measurement", "packedDimensions", "length"])
+    );
+    unchanged(&mut shop, &before, &[&item]);
+
+    // Clearing dimensions by setting all three to 0 resets them to zero values.
+    let cleared = run_version(
+        &mut shop,
+        "2027-01",
+        update_query,
+        json!({
+            "id": item,
+            "input": {
+                "measurement": {
+                    "packedDimensions": {
+                        "length": 0.0,
+                        "width": 0.0,
+                        "height": 0.0,
+                        "unit": "CENTIMETERS",
+                    }
+                }
+            }
+        }),
+    );
+    assert!(cleared.get("extensions").is_none(), "{cleared}");
+    assert_eq!(
+        ok(&cleared, "inventoryItemUpdate")["inventoryItem"]["measurement"]["packedDimensions"],
+        json!({"length": 0.0, "width": 0.0, "height": 0.0, "unit": "CENTIMETERS"})
+    );
+
+    // `productVariantsBulkCreate` and `productVariantsBulkUpdate` also persist packedDimensions.
+    let mug = product(&shop, "ceramic-mug");
+    let created = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
+            productVariantsBulkCreate(productId: $productId, variants: $variants) {
+                productVariants {
+                    id
+                    inventoryItem {
+                        id
+                        measurement { packedDimensions { length width height unit } }
+                    }
+                }
+                userErrors { field message code }
+            }
+        }"#,
+        json!({
+            "productId": mug,
+            "variants": [{
+                "price": "25.00",
+                "optionValues": [{"optionName": "Glaze", "name": "Ash"}],
+                "inventoryItem": {
+                    "sku": "MUG-ASH",
+                    "measurement": {
+                        "packedDimensions": {
+                            "length": 14.0,
+                            "width": 11.0,
+                            "height": 12.0,
+                            "unit": "CENTIMETERS",
+                        }
+                    }
+                }
+            }]
+        }),
+    );
+    assert!(created.get("extensions").is_none(), "{created}");
+    let created_variant = &ok(&created, "productVariantsBulkCreate")["productVariants"][0];
+    let created_variant_id = created_variant["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        created_variant["inventoryItem"]["measurement"]["packedDimensions"],
+        json!({"length": 14.0, "width": 11.0, "height": 12.0, "unit": "CENTIMETERS"})
+    );
+
+    let updated = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
+            productVariantsBulkUpdate(productId: $productId, variants: $variants) {
+                productVariants {
+                    inventoryItem {
+                        measurement { packedDimensions { length width height unit } }
+                    }
+                }
+                userErrors { field message code }
+            }
+        }"#,
+        json!({
+            "productId": mug,
+            "variants": [{
+                "id": created_variant_id,
+                "inventoryItem": {
+                    "measurement": {
+                        "packedDimensions": {
+                            "length": 6.0,
+                            "width": 5.0,
+                            "height": 4.5,
+                            "unit": "INCHES",
+                        }
+                    }
+                }
+            }]
+        }),
+    );
+    assert!(updated.get("extensions").is_none(), "{updated}");
+    assert_eq!(
+        ok(&updated, "productVariantsBulkUpdate")["productVariants"][0]["inventoryItem"]["measurement"]
+            ["packedDimensions"],
+        json!({"length": 6.0, "width": 5.0, "height": 4.5, "unit": "INCHES"})
+    );
+
+    // `productDuplicate` copies `packedDimensions` onto the duplicated product's variants.
+    let duplicated = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($productId: ID!, $newTitle: String!) {
+            productDuplicate(productId: $productId, newTitle: $newTitle) {
+                newProduct {
+                    variants(first: 10) {
+                        nodes {
+                            sku
+                            inventoryItem {
+                                measurement { packedDimensions { length width height unit } }
+                            }
+                        }
+                    }
+                }
+                userErrors { field message }
+            }
+        }"#,
+        json!({"productId": mug, "newTitle": "Ceramic Mug Copy"}),
+    );
+    assert!(duplicated.get("extensions").is_none(), "{duplicated}");
+    let dup_ash = ok(&duplicated, "productDuplicate")["newProduct"]["variants"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|variant| variant["sku"] == json!("MUG-ASH"))
+        .expect("duplicated MUG-ASH variant");
+    assert_eq!(
+        dup_ash["inventoryItem"]["measurement"]["packedDimensions"],
+        json!({"length": 6.0, "width": 5.0, "height": 4.5, "unit": "INCHES"})
+    );
+
+    // 2026-10 remains compatible with the same InventoryItem records (reading `weight` succeeds,
+    // requesting `packedDimensions` is rejected by 2026-10 schema validation).
+    let old_ok = run_version(
+        &mut shop,
+        "2026-10",
+        r#"query($id: ID!) { inventoryItem(id: $id) { measurement { id weight { unit value } } } }"#,
+        json!({"id": item}),
+    );
+    assert!(old_ok.get("errors").is_none(), "{old_ok}");
+    assert_eq!(
+        old_ok["data"]["inventoryItem"]["measurement"]["weight"],
+        json!({"unit": "GRAMS", "value": 450.0})
+    );
+    let old_refused = run_version(&mut shop, "2026-10", read_query, json!({"id": item}));
+    assert_eq!(
+        old_refused["errors"][0]["extensions"]["code"],
+        json!("undefinedField")
+    );
+}
