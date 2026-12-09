@@ -8,16 +8,17 @@ one entry there. The same file has the owner types and the targets the page rend
 
 ## What differs between 2026-10 and 2027-01
 
-Researched on 2026-10-26 with the `shopify-dev` MCP (`learn_shopify_api`, `search_docs_chunks` and
-`validate` for `polaris-checkout-extensions`), the developer changelog and the npm packages.
+Researched on 2026-10-26 and updated on 2026-12-09 with the `shopify-dev` MCP (`learn_shopify_api`,
+`search_docs_chunks` and `validate` for `polaris-checkout-extensions`), the developer changelog
+and the npm packages.
 
 | | 2026-10 | 2027-01 (RC) |
 | --- | --- | --- |
 | `owner_type` of `[[extensions.metafields]]` and `[[extensions.targeting.metafields]]` | optional | **required**: a deployment without it is blocked |
 | Targets | 31, as listed in the 2026-10 reference | same |
-| `shopify` API members (Addresses, Analytics, Attributes, Buyer Identity, Buyer Journey, Cart Instructions, Cart Lines, Checkout Token, Cost, Customer Privacy, Delivery, Discounts, Extension, Gift Cards, Localization, Localized Fields, Metafields, Note, Order, Payments, Storefront API, Session Token, Settings, Shop, Storage) | | same, nothing added or removed |
-| Polaris `s-*` components and their props | `@shopify/ui-extensions` 2026.10.x | same, nothing announced |
-| `Merchandise` of a cart line (and of a `lineComponents` entry) | `title` is the title of the variant, `subtitle` optional, `product` has `id`, `vendor`, `productType` | same types in `@shopify/ui-extensions` 2027.0.0-rc.5 |
+| `shopify` API members (Addresses, Analytics, Attributes, Buyer Identity, Buyer Journey, Cart Instructions, Cart Lines, Checkout Token, Cost, Customer Privacy, Delivery, Discounts, Extension, Gift Cards, Localization, Localized Fields, Metafields, Note, Order, Payments, Storefront API, Session Token, Settings, Shop, Storage) | | adds **`shopify.appEvents`** (`emit(eventHandle, attributes?)`) on Checkout (including address autocomplete) and Customer Account UI extensions |
+| Polaris `s-*` components and their props | `@shopify/ui-extensions` 2026.10.x | `@shopify/ui-extensions` `2027.1.0-rc.8` (adds `AppEvents` on `StandardApi`) |
+| `Merchandise` of a cart line (and of a `lineComponents` entry) | `title` is the title of the variant, `subtitle` optional, `product` has `id`, `vendor`, `productType` | same types in `@shopify/ui-extensions` `2027.1.0-rc.8` |
 | Deprecations | none | none |
 
 `owner_type` names the resource the metafield is read from: `CART`, `COMPANY`, `COMPANY_LOCATION`,
@@ -41,10 +42,26 @@ are built the same way. Earlier releases worded the field as "the product varian
 reference does not say what a checkout returns at runtime, which this page could not check
 against a real store.
 
-That is the only change Shopify documents for checkout UI extensions between the two releases.
-The rest of the 2027-01 release notes (collections, discounts, markets, metaobjects, inventory,
-tax apps, access scopes) concerns the Admin API. Other entries that touch the surface but belong
-to 2026-10 or earlier, so they do not tell the two versions apart:
+`shopify.appEvents.emit(eventHandle, attributes?)` is available from **2027-01** on both
+Checkout UI extensions (including thank-you and address autocomplete) and Customer Account UI
+extensions; it is `undefined` on `2026-10`. It validates `eventHandle` (1–128 characters,
+`[A-Za-z0-9_.-/]`) and optional `attributes` (up to 15 keys of 1–64 `[A-Za-z0-9_.-]` characters,
+scalar string ≤128 UTF-8 characters, finite number, or boolean values), rejects string attribute
+values matching protected customer data (buyer email, phone, or postal code on checkout; buyer
+email on customer account), enforces the per-extension rate limit in `extension-host.js` (burst of
+20 events, refilled at 2 events per second using a monotonic clock, shared across all targets of
+the same extension and preserved across detach/re-attach, returning `{success: false, error:
+"Exceeded emission rate limit."}` when throttled), and never rejects. Events are only dispatched to
+the host when `customerPrivacy.allowedProcessing.analytics` is `true` (and outside the Shop app
+skin): pending consent holds events until analytics processing is allowed, while declined consent
+discards held and new events, and `applyTrackingConsentChange` propagates across all mounted
+extension frames on the page. Emitted events are logged to the host (`extension-host.js`,
+`host.appEvents()`) and listed in the Functions dialog.
+
+Those are the changes Shopify documents for checkout and customer account UI extensions between
+the two releases. The rest of the 2027-01 release notes (collections, discounts, markets,
+metaobjects, inventory, tax apps, access scopes) concerns the Admin API. Other entries that touch
+the surface but belong to 2026-10 or earlier, so they do not tell the two versions apart:
 
 - 2026-10 marks `territoryCode` on customer addresses deprecated in favour of `countryCode`
   (Customer Account API, listed under Checkout UI): not a change of the `shopify` global.
@@ -56,16 +73,15 @@ to 2026-10 or earlier, so they do not tell the two versions apart:
 
 ### Where the sources stop
 
-- The MCP knows 2026-10 and older: `learn_shopify_api` and `validate` answer
-  "Version '2027-01' is not available" and `search_docs_chunks` has no 2027-01 pages. The
-  `…/checkout-ui-extensions/2027-01` reference URL serves the 2026-10 reference.
-- `@shopify/ui-extensions` has no 2027-01 package yet. Its newest tags are `2026.10.2` and
-  `rc` (`2026.10.0-rc.14`). A `2027.0.0-rc.5` is published, dated 2026-08-17, before
-  `2026.7.4`: an early build, not the 2027-01 candidate, so it is not used.
-- A candidate can still change until 2027-01-01. Re-check the changelog
+- `@shopify/ui-extensions@2027.1.0-rc.8` is published on npm and declares `AppEvents` (`emit`) on
+  checkout, address autocomplete, customer account, admin, and point-of-sale standard APIs.
+- A release candidate can still change until 2027-01-01. Re-check the changelog
   (<https://shopify.dev/changelog>) before that date.
 
 Sources: [owner_type changelog (2026-10-08)](https://shopify.dev/changelog/posts/metafield-owner-types-required-for-checkout-and-customer-account-ui-extensions),
+[App Events changelog (2026-10-28)](https://shopify.dev/changelog/posts/app-events-send-events-from-checkout-and-customer-account-ui-extensions),
+[App Events in checkout UI extensions (2027-01)](https://shopify.dev/docs/api/app-events/2027-01/checkout-ui-extension-events),
+[App Events in customer account UI extensions (2027-01)](https://shopify.dev/docs/api/app-events/2027-01/customer-account-ui-extension-events),
 [2026-10 release notes](https://shopify.dev/changelog/release-notes/2026-10),
 [2027-01 release notes](https://shopify.dev/changelog/release-notes/2027-01),
 [metafields in checkout](https://shopify.dev/docs/apps/build/checkout/metafields),
@@ -81,9 +97,8 @@ Sources: [owner_type changelog (2026-10-08)](https://shopify.dev/changelog/posts
 - `createExtensionHost` leaves those extensions out (no slot, no iframe) and lists them in
   `host.refusals()`. The page shows each as a warning banner, "`handle`: not loaded. `reason`",
   and marks it "not loaded" in the Functions dialog.
-- The `init` message carries `apiVersion`, which the sandbox exposes as
-  `shopify.extension.apiVersion`. The two versions have the same `shopify` surface, so the
-  sandbox has no version switch: it is one code path.
+- The `init` message carries `apiVersion` (exposed as `shopify.extension.apiVersion`) and
+  `appEvents` (from `api.json`, which gates `shopify.appEvents`).
 - State JSON: `extensions[].metafields` is the list of declarations,
   `[{"namespace", "key", "ownerType"?}]` (`ownerType` is the toml's `owner_type`). Absent means
   none declared. `crates/app/src/config.rs` reads them from `[[extensions.metafields]]` and

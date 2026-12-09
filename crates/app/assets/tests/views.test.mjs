@@ -5,8 +5,9 @@ import { test } from 'node:test';
 import { withCurrency } from '../format.js';
 import { update } from '../preview/mock-engine.mjs';
 import { RENDERED_TARGETS } from '../extension-host.js';
-import { h } from '../vdom.js';
+import { h, render } from '../vdom.js';
 import { defaultRunView, jsonCode, renderPage, runView, selectedRun } from '../views.js';
+import { FakeDocument } from './fake-dom.mjs';
 import { checkoutState, engineCheckout, pageState } from './harness.mjs';
 
 const walk = (node, visit) => {
@@ -957,4 +958,56 @@ test('showing every target, the address autocomplete runs and the customer accou
   const panel = findAll(tree, (node) => node.props['data-section'] === 'targets')[0];
   assert.match(text(panel), /runs as the buyer types the address/);
   assert.match(text(panel), /in the customer account/);
+});
+
+test('the overview of the Functions lists app events emitted by extensions', () => {
+  const actions = new Proxy({}, { get: () => () => {} });
+  const tree = renderPage({
+    state: checkoutState(),
+    ui: { functionsOpen: true, functionsView: 'overview', draft: { address: {} } },
+    slot: () => null,
+    actions,
+    location: 'http://localhost/',
+    appEvents: [{ handle: 'order-notice', target: 'purchase.checkout.block.render', eventHandle: 'offer_viewed', attributes: { offer_id: 'summer' } }],
+  });
+  const section = findAll(tree, (node) => node.props['data-test'] === 'app-events')[0];
+  assert.ok(section);
+  assert.match(text(section), /order-notice/);
+  assert.match(text(section), /offer_viewed/);
+  assert.match(text(section), /"offer_id":"summer"/);
+});
+
+test('views.js never injects HTML or throws in paint() on forged appEvent payloads', () => {
+  const actions = new Proxy({}, { get: () => () => {} });
+  const cyclic = { ok: 'yes', big: 99n };
+  cyclic.self = cyclic;
+  const forged = [
+    {
+      handle: 'evil',
+      target: 'purchase.checkout.block.render',
+      eventHandle: { tag: 'span', props: { html: '<img src=x onerror=alert(1)>' }, children: [], key: null },
+      attributes: cyclic,
+    },
+  ];
+  const document = new FakeDocument();
+  const root = document.createElement('div');
+  document.body.appendChild(root);
+  const tree = renderPage({
+    state: checkoutState(),
+    ui: { functionsOpen: true, functionsView: 'overview', draft: { address: {} } },
+    slot: () => null,
+    actions,
+    location: 'http://localhost/',
+    appEvents: forged,
+  });
+  assert.doesNotThrow(() => render(root, tree));
+  const section = root.querySelector('[data-test="app-events"]');
+  assert.ok(section);
+  const hasInjectedHtml = (node) => {
+    if (typeof node.innerHTML === 'string' && node.innerHTML.includes('<img')) return true;
+    return (node.childNodes ?? []).some(hasInjectedHtml);
+  };
+  assert.equal(hasInjectedHtml(section), false, 'forged VNode must never set innerHTML');
+  assert.match(section.textContent, /"ok":"yes"/);
+  assert.doesNotMatch(section.textContent, /<img/);
 });

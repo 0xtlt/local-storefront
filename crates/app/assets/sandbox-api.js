@@ -6,9 +6,9 @@
 // `createRuntime` to `LsfSandbox`; `sandbox.js` wires it to the page.
 //
 // Values are signals, `shopify.lines.value`, and an extension built with Preact passes its own
-// `Signal` class to `shopify.setSignals`, so it re-renders by itself. The API releases the
-// page runs (2026-10, 2027-01) look the same from here: `extension-host.js` decides whether an
-// extension runs at all (`api-versions.js`).
+// `Signal` class to `shopify.setSignals`, so it re-renders by itself. `extension-host.js` decides
+// whether an extension runs at all (`api-versions.js`), and this runtime gates versioned APIs
+// such as `shopify.appEvents` (2027-01 and later).
 (function (global) {
   'use strict';
   const Sandbox = (global.LsfSandbox = global.LsfSandbox || {});
@@ -410,6 +410,120 @@
     };
   }
 
+  // --- App Events (2027-01+) ------------------------------------------------------------
+
+  const APP_EVENT_HANDLE = /^[A-Za-z0-9_.\-/]{1,128}$/;
+  const APP_EVENT_KEY = /^[A-Za-z0-9_.\-]{1,64}$/;
+  const APP_EVENT_MAX_KEYS = 15;
+  const APP_EVENT_MAX_STRING = 128;
+  const CONSENT_KEYS = ['analytics', 'marketing', 'preferences', 'saleOfData'];
+
+  function setOwn(target, key, value) {
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  }
+
+  function validateAppEvent(eventHandle, attributes) {
+    const errors = [];
+    if (typeof eventHandle !== 'string' || eventHandle.length === 0) {
+      errors.push('eventHandle must be a non-empty string.');
+    } else if (eventHandle.length > 128) {
+      errors.push('eventHandle must be at most 128 characters.');
+    } else if (!APP_EVENT_HANDLE.test(eventHandle)) {
+      errors.push('eventHandle may contain only alphanumeric ASCII characters, underscores, periods, hyphens, and forward slashes.');
+    }
+
+    const cleanAttributes = {};
+    if (attributes !== undefined) {
+      if (Object.prototype.toString.call(attributes) !== '[object Object]') {
+        errors.push('attributes must be a plain object.');
+      } else {
+        const keys = Object.keys(attributes);
+        if (keys.length > APP_EVENT_MAX_KEYS) {
+          errors.push('attributes must have at most 15 keys.');
+        }
+        for (const key of keys) {
+          if (!APP_EVENT_KEY.test(key)) {
+            errors.push('Attribute key "' + key + '" must be 1 to 64 alphanumeric ASCII characters, underscores, periods, or hyphens.');
+            continue;
+          }
+          const value = attributes[key];
+          if (typeof value === 'string') {
+            // Count Unicode code points (Shopify's 128 UTF-8 character limit) rather than UTF-16 code units.
+            if (Array.from(value).length > APP_EVENT_MAX_STRING) {
+              errors.push('Attribute "' + key + '" string value must be at most 128 characters.');
+            } else {
+              setOwn(cleanAttributes, key, value);
+            }
+          } else if (typeof value === 'number') {
+            if (!Number.isFinite(value)) {
+              errors.push('Attribute "' + key + '" must be a finite number.');
+            } else {
+              setOwn(cleanAttributes, key, value);
+            }
+          } else if (typeof value === 'boolean') {
+            setOwn(cleanAttributes, key, value);
+          } else {
+            errors.push('Attribute "' + key + '" must be a string, finite number, or boolean.');
+          }
+        }
+      }
+    }
+
+    if (errors.length > 0) return { ok: false, error: errors.join(' ') };
+    return { ok: true, attributes: cleanAttributes };
+  }
+
+  function normalizePcdText(value) {
+    return typeof value === 'string' ? value.trim().toLowerCase() : '';
+  }
+
+  function normalizePcdPhone(value) {
+    if (typeof value !== 'string') return '';
+    const compact = value.trim().replace(/[\s\-().]/g, '');
+    return /^\+?\d{4,}$/.test(compact) ? compact : '';
+  }
+
+  function protectedCustomerDataError(attributes, state, ext, customerAccount) {
+    if (!state || (ext && ext.protectedCustomerData === false)) return null;
+    const exact = new Set();
+    const phones = new Set();
+    const addExact = (value) => {
+      const norm = normalizePcdText(value);
+      if (norm) exact.add(norm);
+    };
+    const addPhone = (value) => {
+      addExact(value);
+      const norm = normalizePcdPhone(value);
+      if (norm) phones.add(norm);
+    };
+    if (customerAccount) {
+      addExact(state.order && state.order.email);
+      addExact(state.buyer && state.buyer.email);
+      addExact(state.buyer && state.buyer.customer && state.buyer.customer.email);
+    } else {
+      addExact(state.buyer && state.buyer.email);
+      addExact(state.buyer && state.buyer.customer && state.buyer.customer.email);
+      addPhone(state.buyer && state.buyer.phone);
+      addPhone(state.buyer && state.buyer.customer && state.buyer.customer.phone);
+      addPhone(state.shippingAddress && state.shippingAddress.phone);
+      addExact(state.shippingAddress && state.shippingAddress.zip);
+      addExact(state.billingAddress && state.billingAddress.zip);
+    }
+    if (exact.size === 0 && phones.size === 0) return null;
+    for (const key of Object.keys(attributes)) {
+      const value = attributes[key];
+      if (typeof value !== 'string') continue;
+      const norm = normalizePcdText(value);
+      if (!norm) continue;
+      if (exact.has(norm)) return 'Attribute "' + key + '" cannot contain protected customer data.';
+      if (phones.size > 0) {
+        const phone = normalizePcdPhone(value);
+        if (phone && phones.has(phone)) return 'Attribute "' + key + '" cannot contain protected customer data.';
+      }
+    }
+    return null;
+  }
+
   // --- The runtime -----------------------------------------------------------------------
 
   /**
@@ -422,6 +536,37 @@
     let state = init.state;
     let ctx = init.ctx || {};
     let SignalClass = createSignalClass();
+    let consentOverride = init.consent && typeof init.consent === 'object' ? { ...init.consent } : null;
+
+    function resolveCustomerPrivacy(s) {
+      const base = (s && s.customerPrivacy) || {};
+      const baseAllowed = base.allowedProcessing || {};
+      const baseVisitor = base.visitorConsent || {};
+      const allowed = {
+        analytics: baseAllowed.analytics !== false,
+        marketing: baseAllowed.marketing !== false,
+        preferences: baseAllowed.preferences !== false,
+        saleOfData: baseAllowed.saleOfData !== false,
+      };
+      const visitor = { ...baseVisitor };
+      if (consentOverride) {
+        for (const key of CONSENT_KEYS) {
+          if (typeof consentOverride[key] === 'boolean') {
+            allowed[key] = consentOverride[key];
+            visitor[key] = consentOverride[key];
+          }
+        }
+      }
+      return {
+        allowedProcessing: allowed,
+        metafields: base.metafields || [],
+        visitorConsent: visitor,
+        shouldShowBanner: Boolean(base.shouldShowBanner),
+        saleOfDataRegion: Boolean(base.saleOfDataRegion),
+      };
+    }
+
+    const customerAccount = target.indexOf('customer-account.') === 0;
 
     // Signals are made when an extension first reads them, with the class it handed to
     // `setSignals` by then; every update recomputes the ones that exist.
@@ -474,7 +619,6 @@
     const locale = languageOf(state);
     const currency = (state.cost && state.cost.currencyCode) || (state.shop && state.shop.currencyCode) || 'USD';
     const capabilities = capabilityNames(ext.capabilities);
-    const customerAccount = target.indexOf('customer-account.') === 0;
     const api = {};
     const registered = new Map();
 
@@ -531,6 +675,24 @@
       },
       visitor: () => Promise.resolve({ type: 'success' }),
     };
+    if (init.appEvents === true) {
+      api.appEvents = {
+        emit(eventHandle, attributes) {
+          try {
+            const checked = validateAppEvent(eventHandle, attributes);
+            if (!checked.ok) return Promise.resolve({ success: false, error: checked.error });
+            const pcdError = protectedCustomerDataError(checked.attributes, state, ext, customerAccount);
+            if (pcdError) return Promise.resolve({ success: false, error: pcdError });
+            return call('appEvent', { eventHandle, attributes: checked.attributes }).then(
+              (result) => (result && typeof result === 'object' ? result : { success: true }),
+              (error) => ({ success: false, error: String((error && error.message) || error) }),
+            );
+          } catch (error) {
+            return Promise.resolve({ success: false, error: String((error && error.message) || error) });
+          }
+        },
+      };
+    }
     api.localization = {
       acceptedAddressInputFieldsForCountry: () =>
         Promise.resolve(['firstName', 'lastName', 'company', 'address1', 'address2', 'city', 'zip', 'provinceCode', 'phone']),
@@ -589,13 +751,7 @@
       signalProperty(api, 'appMetafields', appMetafields);
       signalProperty(api, 'localizedFields', () => []);
       signalProperty(api, 'checkoutSettings', () => ({ orderSubmission: 'ORDER', shippingAddress: { isEditable: true } }));
-      signalProperty(api, 'customerPrivacy', () => ({
-        allowedProcessing: { analytics: true, marketing: true, preferences: true, saleOfData: true },
-        metafields: [],
-        visitorConsent: {},
-        shouldShowBanner: false,
-        saleOfDataRegion: false,
-      }));
+      signalProperty(api, 'customerPrivacy', resolveCustomerPrivacy);
       signalProperty(api, 'instructions', () => ({
         attributes: { canUpdateAttributes: true },
         delivery: { canSelectCustomAddress: true },
@@ -616,7 +772,24 @@
       signalProperty(api.buyerIdentity, 'phone', (s) => (s.buyer && s.buyer.phone) || undefined);
       signalProperty(api.buyerIdentity, 'customer', (s) => mapCustomer(s.buyer && s.buyer.customer));
       signalProperty(api.buyerIdentity, 'purchasingCompany', (s) => mapPurchasingCompany(s.buyer && s.buyer.purchasingCompany));
-      api.applyTrackingConsentChange = () => Promise.resolve({ type: 'success' });
+      api.applyTrackingConsentChange = (change) => {
+        if (change && change.type === 'changeVisitorConsent') {
+          const delta = {};
+          let changed = false;
+          for (const key of CONSENT_KEYS) {
+            if (typeof change[key] === 'boolean') {
+              delta[key] = change[key];
+              changed = true;
+            }
+          }
+          if (changed) {
+            consentOverride = { ...(consentOverride || {}), ...delta };
+            refresh(state, ctx);
+            post({ type: 'trackingConsent', consent: delta });
+          }
+        }
+        return Promise.resolve({ type: 'success' });
+      };
 
       // --- The buyer journey
       api.buyerJourney = {};
@@ -810,11 +983,20 @@
       return callback(api);
     }
 
-    /** Handles what the page sends: `state`, `result`, `intercept`, `perform`. */
+    /** Handles what the page sends: `state`, `trackingConsent`, `result`, `intercept`, `perform`. */
     function receive(message) {
       switch (message.type) {
         case 'state':
           refresh(message.state, message.ctx);
+          break;
+        case 'trackingConsent':
+          if (message.consent && typeof message.consent === 'object') {
+            consentOverride = { ...(consentOverride || {}) };
+            for (const key of CONSENT_KEYS) {
+              if (typeof message.consent[key] === 'boolean') consentOverride[key] = message.consent[key];
+            }
+            refresh(state, ctx);
+          }
           break;
         case 'result': {
           const call = pending.get(message.id);

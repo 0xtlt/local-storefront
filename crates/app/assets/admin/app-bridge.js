@@ -14,7 +14,7 @@
 // exists and rejects (or warns) with "lsf does not simulate shopify.<name>".
 //
 // A classic script, not a module: it must run before the page's other scripts, and read
-// `document.currentScript`. The API surface is that of `@shopify/app-bridge-types` 0.7.4; the
+// `document.currentScript`. The API surface is that of `@shopify/app-bridge-types` 0.7.5; the
 // behaviour (which requests get the ID token, which links the admin follows) that of the CDN
 // script 0.41.4. See crates/app/docs/admin/design.md, "The admin of an embedded app".
 (function (win) {
@@ -1506,6 +1506,100 @@
     win.location.replace(target.href);
   }
 
+  // ---- appEvents ------------------------------------------------------------------------------
+
+  const APP_EVENT_HANDLE = /^[A-Za-z0-9_.\-/]{1,128}$/;
+  const APP_EVENT_KEY = /^[A-Za-z0-9_.\-]{1,64}$/;
+  const APP_EVENT_MAX_KEYS = 15;
+  const APP_EVENT_MAX_STRING = 128;
+  const APP_EVENT_BURST = 20;
+  const APP_EVENT_REFILL_PER_SEC = 2;
+
+  function setOwnAttribute(target, key, value) {
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  }
+
+  function validateAppEvent(eventHandle, attributes) {
+    const errors = [];
+    if (typeof eventHandle !== 'string' || eventHandle.length === 0) {
+      errors.push('eventHandle must be a non-empty string.');
+    } else if (eventHandle.length > 128) {
+      errors.push('eventHandle must be at most 128 characters.');
+    } else if (!APP_EVENT_HANDLE.test(eventHandle)) {
+      errors.push('eventHandle may contain only alphanumeric ASCII characters, underscores, periods, hyphens, and forward slashes.');
+    }
+    const cleanAttributes = {};
+    if (attributes !== undefined) {
+      if (Object.prototype.toString.call(attributes) !== '[object Object]') {
+        errors.push('attributes must be a plain object.');
+      } else {
+        const keys = Object.keys(attributes);
+        if (keys.length > APP_EVENT_MAX_KEYS) errors.push('attributes must have at most 15 keys.');
+        for (const key of keys) {
+          if (!APP_EVENT_KEY.test(key)) {
+            errors.push('Attribute key "' + key + '" must be 1 to 64 alphanumeric ASCII characters, underscores, periods, or hyphens.');
+            continue;
+          }
+          const value = attributes[key];
+          if (typeof value === 'string') {
+            // Count Unicode code points (Shopify's 128 UTF-8 character limit) rather than UTF-16 code units.
+            if (Array.from(value).length > APP_EVENT_MAX_STRING) {
+              errors.push('Attribute "' + key + '" string value must be at most 128 characters.');
+            } else {
+              setOwnAttribute(cleanAttributes, key, value);
+            }
+          } else if (typeof value === 'number') {
+            if (!Number.isFinite(value)) errors.push('Attribute "' + key + '" must be a finite number.');
+            else setOwnAttribute(cleanAttributes, key, value);
+          } else if (typeof value === 'boolean') {
+            setOwnAttribute(cleanAttributes, key, value);
+          } else {
+            errors.push('Attribute "' + key + '" must be a string, finite number, or boolean.');
+          }
+        }
+      }
+    }
+    if (errors.length > 0) return { ok: false, error: errors.join(' ') };
+    return { ok: true, attributes: cleanAttributes };
+  }
+
+  function monotonicNow() {
+    if (win.performance && typeof win.performance.now === 'function') return win.performance.now();
+    if (typeof performance !== 'undefined' && typeof performance.now === 'function') return performance.now();
+    return win.Date.now();
+  }
+
+  let appEventTokens = APP_EVENT_BURST;
+  let appEventLastRefill = null;
+
+  function takeAppEventToken() {
+    const now = monotonicNow();
+    if (appEventLastRefill === null) appEventLastRefill = now;
+    const elapsed = Math.max(0, now - appEventLastRefill);
+    appEventTokens = Math.min(APP_EVENT_BURST, appEventTokens + (elapsed / 1000) * APP_EVENT_REFILL_PER_SEC);
+    appEventLastRefill = now;
+    if (appEventTokens < 1) return false;
+    appEventTokens -= 1;
+    return true;
+  }
+
+  const appEvents = {
+    async emit(eventHandle, attributes) {
+      try {
+        if (!framed) return { success: false, error: 'Emit is unavailable.' };
+        await ready;
+        const checked = validateAppEvent(eventHandle, attributes);
+        if (!checked.ok) return { success: false, error: checked.error };
+        if (!takeAppEventToken()) return { success: false, error: 'Exceeded emission rate limit.' };
+        post({ type: 'appEvent', eventHandle, attributes: checked.attributes });
+        if (console.debug) console.debug('lsf App Bridge: appEvent', eventHandle, checked.attributes);
+        return { success: true };
+      } catch (error) {
+        return { success: false, error: String((error && error.message) || error) };
+      }
+    },
+  };
+
   // ---- the global -----------------------------------------------------------------------------
 
   const NOT_POS = ['fetch', 'subscribe', 'setCustomer', 'removeCustomer', 'addAddress', 'updateAddress', 'applyCartDiscount',
@@ -1562,6 +1656,7 @@
       revoke: rejecting('scopes.revoke'),
     },
     picker,
+    appEvents,
     app: { extensions: rejecting('app.extensions') },
     shopifyQL: { available: rejecting('shopifyQL.available'), ready: rejecting('shopifyQL.ready') },
     sidekick: {

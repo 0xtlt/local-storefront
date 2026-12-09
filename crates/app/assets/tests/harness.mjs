@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { FakeDocument, FakeElement, FakeEvent, settle } from './fake-dom.mjs';
+import { API_VERSIONS } from '../api-versions.js';
 import { withCurrency } from '../format.js';
 import { startCheckout } from '../checkout.js';
 import { complete, createCheckout, update } from '../preview/mock-engine.mjs';
@@ -246,15 +247,16 @@ export const declaration = (declared) =>
   declared.ownerType ? { ...declared, targetType: TARGET_TYPES[declared.ownerType] ?? null } : declared;
 
 /** The `init` message of the page for an extension on a target. */
-export function init({ handle, target, apiVersion = '2026-10', state = checkoutState(), ctx = {}, ext = {} }) {
+export function init({ handle, target, apiVersion = '2026-10', appEvents = Boolean(API_VERSIONS[apiVersion]?.appEvents), variant = 'standard', state = checkoutState(), ctx = {}, ext = {} }) {
   return {
     type: 'init',
     handle,
     target,
     script: `http://localhost/__lsf/extensions/${handle}/${handle}.js`,
     apiVersion,
+    appEvents,
     ctx,
-    variant: 'standard',
+    variant,
     ext: { settings: {}, capabilities: { api_access: true, block_progress: true }, translations: {}, ...ext },
     state,
   };

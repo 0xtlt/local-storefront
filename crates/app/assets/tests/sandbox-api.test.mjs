@@ -769,7 +769,7 @@ const ORDER = {
   discounts: [],
 };
 
-function account(target, { order = ORDER, ctx = {}, ext = {}, appMetafields } = {}) {
+function account(target, { order = ORDER, ctx = {}, ext = {}, appMetafields, apiVersion = '2026-10', customerPrivacy, now } = {}) {
   const state = {
     appMetafields,
     surface: 'customer-account',
@@ -780,10 +780,15 @@ function account(target, { order = ORDER, ctx = {}, ext = {}, appMetafields } = 
       purchasingCompany: { company: { id: 'gid://shopify/Company/1', name: 'Northwind' }, location: { id: 'gid://shopify/CompanyLocation/2', name: 'Portland' } },
     },
     order,
+    ...(customerPrivacy ? { customerPrivacy } : {}),
   };
   const win = sandboxWindow({ scripts: ['sandbox-api.js', 'sandbox-account-api.js'] });
   const posted = [];
-  const created = win.context.LsfSandbox.createRuntime({ post: (message) => posted.push(plain(message)), init: init({ handle: 'ca', target, state, ctx, ext }) });
+  const created = win.context.LsfSandbox.createRuntime({
+    post: (message) => posted.push(plain(message)),
+    init: init({ handle: 'ca', target, apiVersion, state, ctx, ext }),
+    now,
+  });
   return { ...created, posted, win };
 }
 
@@ -961,4 +966,166 @@ test('pressing the button of an order action menu item opens its dialog, a link 
   assert.deepEqual(posted, []);
   button.click();
   assert.deepEqual(posted, [{ type: 'action' }]);
+});
+
+// --- App Events (2027-01+) ---
+
+test('appEvents is gated by init.appEvents from api.json across checkout, thank-you, autocomplete, and customer account', async () => {
+  for (const apiVersion of ['2025-10', '2026-10']) {
+    const checkout = runtime({ apiVersion }).shopify;
+    assert.equal(checkout.appEvents, undefined, `checkout ${apiVersion}`);
+    assert.equal('appEvents' in checkout, false, `checkout key ${apiVersion}`);
+
+    const thankYou = runtime({ apiVersion, target: 'purchase.thank-you.block.render' }).shopify;
+    assert.equal(thankYou.appEvents, undefined, `thank-you ${apiVersion}`);
+
+    const ca = account('customer-account.order-status.block.render', { apiVersion }).shopify;
+    assert.equal(ca.appEvents, undefined, `customer account ${apiVersion}`);
+    assert.equal('appEvents' in ca, false, `customer account key ${apiVersion}`);
+  }
+
+  // Wired from init.appEvents (not hardcoded version comparison).
+  assert.equal(typeof runtime({ apiVersion: '2026-10', appEvents: true }).shopify.appEvents?.emit, 'function');
+  assert.equal(runtime({ apiVersion: '2027-01', appEvents: false }).shopify.appEvents, undefined);
+
+  const targets = [
+    ['checkout', () => runtime({ apiVersion: '2027-01' }), 'offer_viewed', { offer_id: 'summer_bundle', count: 2, active: true }],
+    ['thank-you', () => runtime({ apiVersion: '2027-01', target: 'purchase.thank-you.block.render' }), 'survey_submitted', { score: 5 }],
+    ['autocomplete', () => runtime({ apiVersion: '2027-01', target: 'purchase.address-autocomplete.suggest' }), 'address_suggested', undefined],
+    ['customer account', () => account('customer-account.order-status.block.render', { apiVersion: '2027-01' }), 'reorder_clicked', { item_count: 2 }],
+  ];
+
+  for (const [label, make, eventHandle, attrs] of targets) {
+    const instance = make();
+    assert.equal(typeof instance.shopify.appEvents?.emit, 'function', label);
+    const pending = instance.shopify.appEvents.emit(eventHandle, attrs);
+    const sent = instance.posted.at(-1);
+    assert.equal(sent.type, 'appEvent', label);
+    assert.equal(typeof sent.id, 'number', `${label} routes through call()`);
+    assert.equal(sent.eventHandle, eventHandle, label);
+    assert.deepEqual(sent.attributes, attrs ?? {}, label);
+    instance.receive({ type: 'result', id: sent.id, result: { success: true } });
+    assert.deepEqual(plain(await pending), { success: true }, label);
+  }
+
+  // Host error responses resolve { success: false, error } without rejecting.
+  const checkout = runtime({ apiVersion: '2027-01' });
+  const throttled = checkout.shopify.appEvents.emit('ev_throttled');
+  checkout.receive({ type: 'result', id: checkout.posted.at(-1).id, result: { success: false, error: 'Exceeded emission rate limit.' } });
+  assert.deepEqual(plain(await throttled), { success: false, error: 'Exceeded emission rate limit.' });
+});
+
+test('appEvents.emit validates eventHandle, attributes, UTF-8 length, and __proto__ keys without posting invalid calls', async () => {
+  const { shopify, posted, receive } = runtime({ apiVersion: '2027-01' });
+
+  const invalidCalls = [
+    ['', undefined, /non-empty string/],
+    [123, undefined, /non-empty string/],
+    ['a'.repeat(129), undefined, /at most 128/],
+    ['bad event name', undefined, /alphanumeric ASCII/],
+    ['valid_name', null, /plain object/],
+    ['valid_name', ['a'], /plain object/],
+    ['valid_name', Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`k${i}`, i])), /at most 15 keys/],
+    ['valid_name', { 'bad/key': 1 }, /Attribute key/],
+    ['valid_name', { ['k'.repeat(65)]: 1 }, /Attribute key/],
+    ['valid_name', { note: 'x'.repeat(129) }, /at most 128 characters/],
+    ['valid_name', { emoji: '😀'.repeat(129) }, /at most 128 characters/],
+    ['valid_name', { bad: Number.NaN }, /finite number/],
+    ['valid_name', { bad: Number.POSITIVE_INFINITY }, /finite number/],
+    ['valid_name', { nested: { a: 1 } }, /string, finite number, or boolean/],
+    ['valid_name', { list: [1, 2] }, /string, finite number, or boolean/],
+    ['valid_name', { empty: null }, /string, finite number, or boolean/],
+  ];
+
+  for (const [handle, attrs, pattern] of invalidCalls) {
+    const result = plain(await shopify.appEvents.emit(handle, attrs));
+    assert.equal(result.success, false, `${String(handle)} ${JSON.stringify(attrs)}`);
+    assert.match(result.error, pattern);
+  }
+  assert.deepEqual(posted, [], 'invalid calls never reach the host');
+
+  // 128 Unicode code points (256 UTF-16 code units) are allowed.
+  const emoji128 = '😀'.repeat(128);
+  const emojiPending = shopify.appEvents.emit('shopify.recommendation_clicked', { emoji: emoji128, 'item.id': 'a-1', ok: false });
+  receive({ type: 'result', id: posted.at(-1).id, result: { success: true } });
+  assert.deepEqual(plain(await emojiPending), { success: true });
+
+  // `__proto__` is kept as an own enumerable attribute without polluting prototypes.
+  const protoAttrs = JSON.parse('{"__proto__":"safe","count":1}');
+  const protoPending = shopify.appEvents.emit('app/offer-viewed.v1', protoAttrs);
+  const sentAttrs = posted.at(-1).attributes;
+  assert.equal(Object.prototype.hasOwnProperty.call(sentAttrs, '__proto__'), true);
+  assert.equal(sentAttrs.__proto__, 'safe');
+  assert.equal(Object.getPrototypeOf(sentAttrs), Object.prototype);
+  receive({ type: 'result', id: posted.at(-1).id, result: { success: true } });
+  assert.deepEqual(plain(await protoPending), { success: true });
+});
+
+test('appEvents.emit rejects protected customer data on checkout (email, phone, postal) and customer account (email)', async () => {
+  const checkoutWithBuyer = runtime({
+    apiVersion: '2027-01',
+    state: checkoutState({
+      buyer: { email: 'Jane.Doe@Example.com', phone: '+1 555 010 9988', customer: { id: 'gid://shopify/Customer/1', email: 'account@example.com', phone: '+33 6 12 34 56 78' } },
+      shippingAddress: { ...ADDRESS, zip: 'K1A 0B1', phone: '(415) 555-2671' },
+    }),
+  });
+
+  const checkoutRejected = [
+    { contact: 'jane.doe@example.com' },
+    { contact: '  JANE.DOE@EXAMPLE.COM  ' },
+    { contact: 'account@example.com' },
+    { tel: '+1 555 010 9988' },
+    { tel: '+15550109988' },
+    { tel: '+33612345678' },
+    { tel: '4155552671' },
+    { postal: 'k1a 0b1' },
+    { postal: '  K1A 0B1 ' },
+  ];
+  for (const attrs of checkoutRejected) {
+    const result = plain(await checkoutWithBuyer.shopify.appEvents.emit('offer_viewed', attrs));
+    assert.equal(result.success, false, JSON.stringify(attrs));
+    assert.match(result.error, /protected customer data/i);
+  }
+  assert.deepEqual(checkoutWithBuyer.posted, [], 'PCD rejections never post to host');
+
+  // Non-matching string and non-string scalar values are allowed.
+  const okPending = checkoutWithBuyer.shopify.appEvents.emit('offer_viewed', { offer_id: 'summer_bundle', count: 2 });
+  checkoutWithBuyer.receive({ type: 'result', id: checkoutWithBuyer.posted.at(-1).id, result: { success: true } });
+  assert.deepEqual(plain(await okPending), { success: true });
+
+  // Customer account: rejects buyer email (case-insensitive trimmed), allows phone/postal.
+  const ca = account('customer-account.order-status.block.render', {
+    apiVersion: '2027-01',
+    order: { ...ORDER, email: 'Order.Buyer@Example.com', phone: '+1 555 010 9988', shippingAddress: { ...ORDER.shippingAddress, zip: '97201' } },
+  });
+  for (const attrs of [{ contact: 'order.buyer@example.com' }, { contact: '  JANE@EXAMPLE.COM ' }]) {
+    const result = plain(await ca.shopify.appEvents.emit('reorder_clicked', attrs));
+    assert.equal(result.success, false, JSON.stringify(attrs));
+    assert.match(result.error, /protected customer data/i);
+  }
+  assert.deepEqual(ca.posted, [], 'customer account PCD email rejections never post to host');
+
+  const caAllowed = ca.shopify.appEvents.emit('reorder_clicked', { phone: '+1 555 010 9988', postal: '97201' });
+  ca.receive({ type: 'result', id: ca.posted.at(-1).id, result: { success: true } });
+  assert.deepEqual(plain(await caAllowed), { success: true });
+});
+
+test('applyTrackingConsentChange updates local customerPrivacy and notifies the host, and host consent updates signals', async () => {
+  const pendingState = checkoutState({
+    customerPrivacy: { allowedProcessing: { analytics: false, marketing: false, preferences: true, saleOfData: false }, visitorConsent: {} },
+  });
+  const checkout = runtime({ apiVersion: '2027-01', state: pendingState });
+  assert.equal(checkout.shopify.customerPrivacy.value.allowedProcessing.analytics, false);
+
+  await checkout.shopify.applyTrackingConsentChange({ type: 'changeVisitorConsent', analytics: true });
+  assert.equal(checkout.shopify.customerPrivacy.value.allowedProcessing.analytics, true);
+  assert.deepEqual(checkout.posted, [{ type: 'trackingConsent', consent: { analytics: true } }]);
+
+  // Another frame receives page-wide consent broadcast from the host.
+  const peer = runtime({ apiVersion: '2027-01', state: pendingState });
+  const seen = [];
+  peer.shopify.customerPrivacy.subscribe((value) => seen.push(value.allowedProcessing.analytics));
+  peer.receive({ type: 'trackingConsent', consent: { analytics: true } });
+  assert.deepEqual(seen, [false, true]);
+  assert.equal(peer.shopify.customerPrivacy.value.visitorConsent.analytics, true);
 });

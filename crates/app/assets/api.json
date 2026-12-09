@@ -1,7 +1,7 @@
 {
   "releases": [
-    { "version": "2026-10", "metafieldOwnerType": "optional" },
-    { "version": "2027-01", "metafieldOwnerType": "required" }
+    { "version": "2026-10", "metafieldOwnerType": "optional", "appEvents": false },
+    { "version": "2027-01", "metafieldOwnerType": "required", "appEvents": true }
   ],
   "ownerTypes": ["CART", "COMPANY", "COMPANY_LOCATION", "CUSTOMER", "ORDER", "PRODUCT", "PRODUCTVARIANT", "SHOP"],
   "placements": [

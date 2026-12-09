@@ -4,8 +4,9 @@
 // bundle registered with `shopify.extend` for the target.
 //
 // Messages to the page: `ready`, `resize`, `overlay`, `change`, `storage`, `sessionToken`,
-// `analytics`, `log`, `error`, `interceptors`, `intercepted`, `dismiss`, `reload`, `navigate`,
-// and `rendered` once the target's function returned (or threw): the page is ready then.
+// `analytics`, `appEvent`, `trackingConsent`, `log`, `error`, `interceptors`, `intercepted`,
+// `dismiss`, `reload`, `navigate`, and `rendered` once the target's function returned (or threw):
+// the page is ready then.
 // With `probe` in `init` (the home page), the bundle is only loaded, and the frame answers
 // `probed`: whether the bundle loaded, and the targets it registered. With `runnable` (a target
 // that renders nothing, the address autocomplete), it waits for `run` and answers `ran` with

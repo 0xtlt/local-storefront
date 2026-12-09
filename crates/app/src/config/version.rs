@@ -109,6 +109,15 @@ impl ApiVersion {
             .any(|release| release.version == self.0 && release.metafield_owner_type == "required")
     }
 
+    /// Whether checkout and customer account UI extensions expose `shopify.appEvents` (from
+    /// 2027-01 on): `appEvents` in `assets/api.json`.
+    pub fn supports_app_events(self) -> bool {
+        crate::config::metadata::get()
+            .releases
+            .iter()
+            .any(|release| release.version == self.0 && release.app_events)
+    }
+
     /// The schema of a Function API in this release, parsed once for every release that shares
     /// its file.
     pub fn schema(self, api: FunctionApi) -> &'static Schema {
@@ -394,6 +403,12 @@ mod tests {
                 .unwrap()
                 .requires_metafield_owner_type()
         );
+    }
+
+    #[test]
+    fn app_events_are_available_from_2027_01() {
+        assert!(!ApiVersion::parse("2026-10").unwrap().supports_app_events());
+        assert!(ApiVersion::parse("2027-01").unwrap().supports_app_events());
     }
 
     #[test]

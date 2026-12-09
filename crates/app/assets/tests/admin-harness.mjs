@@ -72,6 +72,7 @@ export function appFrame({
   const posted = [];
   const errors = [];
   const warnings = [];
+  const debugs = [];
   const url = new URL(href);
   const location = {
     get href() {
@@ -164,6 +165,7 @@ export function appFrame({
       ...console,
       error: (...args) => errors.push(args.map(String).join(' ')),
       warn: (...args) => warnings.push(args.map(String).join(' ')),
+      debug: (...args) => debugs.push(args),
     },
     sessionStorage: {
       getItem: (key) => session.get(key) ?? null,
@@ -199,6 +201,7 @@ export function appFrame({
     HTMLElement,
     customElements,
     MutationObserver,
+    performance,
     ...(nativeFetch ? { fetch: nativeFetch } : {}),
     ...more,
   };
@@ -229,6 +232,7 @@ export function appFrame({
     posted,
     errors,
     warnings,
+    debugs,
     opened,
     get shopify() {
       return context.shopify;

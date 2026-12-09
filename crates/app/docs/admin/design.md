@@ -1022,7 +1022,7 @@ of `window.parent` from the origin of its own `src`, the admin's (an admin on an
 
 ### App Bridge
 
-`app-bridge.js` defines `window.shopify` with every name of `@shopify/app-bridge-types` 0.7.4
+`app-bridge.js` defines `window.shopify` with every name of `@shopify/app-bridge-types` 0.7.5
 (whose build downloads `cdn.shopify.com/shopifycloud/app-bridge.d.ts`), and the behaviour
 of the CDN script 0.41.4 where shopify.dev leaves it open:
 

@@ -8,7 +8,7 @@
 // message, becomes operations (`operations.js`) and ends in a new state, sent to every iframe.
 
 import api from './api.json' with { type: 'json' };
-import { refusalOf } from './api-versions.js';
+import { API_VERSIONS, refusalOf } from './api-versions.js';
 import { operationsForChange } from './operations.js';
 
 /** The targets the checkout page renders: those of the checkout and the thank-you page. */
@@ -76,6 +76,80 @@ export async function sessionToken(window, ext, target) {
 const INTERCEPT_TIMEOUT_MS = 5000;
 /** How long a frame may take to render before the page is ready without it. */
 const RENDER_TIMEOUT_MS = 5000;
+const APP_EVENT_BURST = 20;
+const APP_EVENT_REFILL_PER_SEC = 2;
+const MAX_APP_EVENTS = 200;
+const MAX_HELD_APP_EVENTS_PER_EXT = 50;
+const CONSENT_KEYS = ['analytics', 'marketing', 'preferences', 'saleOfData'];
+
+const isCustomerAccountTarget = (target) => typeof target === 'string' && target.startsWith('customer-account.');
+
+/** Copies only own enumerable scalar entries (`string`, finite `number`, `boolean`) safely. */
+function sanitizeAppEventAttributes(attributes) {
+  const out = {};
+  if (!attributes || typeof attributes !== 'object' || Array.isArray(attributes)) return out;
+  for (const key of Object.keys(attributes)) {
+    let value;
+    try {
+      value = attributes[key];
+    } catch {
+      continue;
+    }
+    if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
+      Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+    }
+  }
+  return out;
+}
+
+const normalizePcdText = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : '');
+
+function normalizePcdPhone(value) {
+  if (typeof value !== 'string') return '';
+  const compact = value.trim().replace(/[\s\-().]/g, '');
+  return /^\+?\d{4,}$/.test(compact) ? compact : '';
+}
+
+function protectedCustomerDataError(attributes, state, ext, customerAccount) {
+  if (!state || ext?.protectedCustomerData === false) return null;
+  const exact = new Set();
+  const phones = new Set();
+  const addExact = (value) => {
+    const norm = normalizePcdText(value);
+    if (norm) exact.add(norm);
+  };
+  const addPhone = (value) => {
+    addExact(value);
+    const norm = normalizePcdPhone(value);
+    if (norm) phones.add(norm);
+  };
+  if (customerAccount) {
+    addExact(state.order?.email);
+    addExact(state.buyer?.email);
+    addExact(state.buyer?.customer?.email);
+  } else {
+    addExact(state.buyer?.email);
+    addExact(state.buyer?.customer?.email);
+    addPhone(state.buyer?.phone);
+    addPhone(state.buyer?.customer?.phone);
+    addPhone(state.shippingAddress?.phone);
+    addExact(state.shippingAddress?.zip);
+    addExact(state.billingAddress?.zip);
+  }
+  if (exact.size === 0 && phones.size === 0) return null;
+  for (const key of Object.keys(attributes)) {
+    const value = attributes[key];
+    if (typeof value !== 'string') continue;
+    const norm = normalizePcdText(value);
+    if (!norm) continue;
+    if (exact.has(norm)) return `Attribute "${key}" cannot contain protected customer data.`;
+    if (phones.size > 0) {
+      const phone = normalizePcdPhone(value);
+      if (phone && phones.has(phone)) return `Attribute "${key}" cannot contain protected customer data.`;
+    }
+  }
+  return null;
+}
 
 /**
  * The text of the bundle at `url`, or null when it does not load. The page fetches it, with the
@@ -103,21 +177,113 @@ export async function bundleSource(window, url) {
  * @param {Storage} [options.storage]
  * @param {() => void} [options.onError]  called when an extension reports an error the page has
  *   not seen yet (see `errors`)
+ * @param {(event: object, instance: object) => void} [options.onAppEvent]  called when an
+ *   extension emits an app event via `shopify.appEvents.emit()` (see `appEvents`)
  * @param {() => void} [options.onRendered]  called when a frame is done: its target rendered,
  *   threw, or did not answer in time (see `pending`)
  * @param {(request: object, instance: object) => boolean} [options.onRequest]  what the page does
  *   for a message of the customer account (`navigate`, `toast`, `action`, `close`): true when it
  *   handled it. Without it, `navigate` opens a web page in a new tab, and the others do nothing.
+ * @param {() => number} [options.now]  monotonic clock in ms, for appEvents rate-limit tests
  */
-export function createExtensionHost({ document, window, sandboxUrl, getState, dispatch, storage, onError, onRequest, onRendered, console: log = console }) {
+export function createExtensionHost({ document, window, sandboxUrl, getState, dispatch, storage, onError, onAppEvent, onRequest, onRendered, now, console: log = console }) {
   /** Every live iframe. */
   const instances = new Set();
   /** What the extensions threw, by handle, target and message: `{handle, target, message, stack}`. */
   const reported = new Map();
+  /** App events emitted via `shopify.appEvents.emit()`: `{handle, target, eventHandle, attributes}`. */
+  const emitted = [];
+  /** App events held while analytics consent is pending (or in the Shop app skin). */
+  const heldAppEvents = [];
+  /** Per-extension token buckets for `shopify.appEvents.emit()`, keyed by extension handle. */
+  const appEventLimiters = new Map();
+  /** Page-wide tracking consent updated via `applyTrackingConsentChange`. */
+  let consentOverride = null;
+  const clock = typeof now === 'function'
+    ? now
+    : () => (typeof window?.performance?.now === 'function'
+      ? window.performance.now()
+      : typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now());
   const slots = new Map();
   /** The hidden frames of the targets that render nothing, by `handle target`. */
   const runnables = new Map();
   let counter = 0;
+
+  function takeAppEventToken(handle) {
+    const current = clock();
+    let bucket = appEventLimiters.get(handle);
+    if (!bucket) {
+      bucket = { tokens: APP_EVENT_BURST, last: current };
+      appEventLimiters.set(handle, bucket);
+    }
+    const elapsed = Math.max(0, current - bucket.last);
+    bucket.tokens = Math.min(APP_EVENT_BURST, bucket.tokens + (elapsed / 1000) * APP_EVENT_REFILL_PER_SEC);
+    bucket.last = current;
+    if (bucket.tokens < 1) return false;
+    bucket.tokens -= 1;
+    return true;
+  }
+
+  function resolveCustomerPrivacy(state) {
+    const base = state?.customerPrivacy ?? {};
+    const baseAllowed = base.allowedProcessing ?? {};
+    const baseVisitor = base.visitorConsent ?? {};
+    const allowed = {
+      analytics: baseAllowed.analytics !== false,
+      marketing: baseAllowed.marketing !== false,
+      preferences: baseAllowed.preferences !== false,
+      saleOfData: baseAllowed.saleOfData !== false,
+    };
+    const visitor = { ...baseVisitor };
+    if (consentOverride) {
+      for (const key of CONSENT_KEYS) {
+        if (typeof consentOverride[key] === 'boolean') {
+          allowed[key] = consentOverride[key];
+          visitor[key] = consentOverride[key];
+        }
+      }
+    }
+    return { allowedProcessing: allowed, visitorConsent: visitor };
+  }
+
+  function recordAppEvent(record, instance) {
+    if (emitted.length >= MAX_APP_EVENTS) emitted.shift();
+    emitted.push(record);
+    log.debug?.(`[${record.handle}] appEvent`, record.eventHandle, record.attributes);
+    onAppEvent?.(record, instance);
+  }
+
+  function holdAppEvent(record, instance) {
+    let count = 0;
+    let firstIndex = -1;
+    for (let i = 0; i < heldAppEvents.length; i++) {
+      if (heldAppEvents[i].record.handle === record.handle) {
+        if (firstIndex === -1) firstIndex = i;
+        count += 1;
+      }
+    }
+    if (count >= MAX_HELD_APP_EVENTS_PER_EXT && firstIndex >= 0) heldAppEvents.splice(firstIndex, 1);
+    heldAppEvents.push({ record, instance });
+  }
+
+  function flushAppEvents(state = getState()) {
+    if (heldAppEvents.length === 0) return;
+    const privacy = resolveCustomerPrivacy(state);
+    if (privacy.allowedProcessing.analytics === false && privacy.visitorConsent.analytics === false) {
+      heldAppEvents.length = 0;
+      return;
+    }
+    if (!privacy.allowedProcessing.analytics) return;
+    const remaining = [];
+    for (const entry of heldAppEvents.splice(0)) {
+      const inShopApp = !isCustomerAccountTarget(entry.record.target) && state?.variant === 'shop';
+      if (inShopApp) remaining.push(entry);
+      else recordAppEvent(entry.record, entry.instance);
+    }
+    heldAppEvents.push(...remaining);
+  }
 
   // An extension on an API version we do not run, or declared against its rules, is not loaded.
   const extensions = () => (getState().extensions ?? []).filter((ext) => ext.script && !refusalOf(ext));
@@ -153,6 +319,8 @@ export function createExtensionHost({ document, window, sandboxUrl, getState, di
       source,
       build: ext.build,
       apiVersion: ext.apiVersion,
+      appEvents: Boolean(API_VERSIONS[ext.apiVersion]?.appEvents),
+      ...(consentOverride ? { consent: { ...consentOverride } } : {}),
       ctx: instance.ctx,
       variant: state.variant,
       runnable: Boolean(instance.runnable),
@@ -269,6 +437,7 @@ export function createExtensionHost({ document, window, sandboxUrl, getState, di
     for (const instance of instances) {
       if (instance.ready) post(instance, { type: 'state', state: visible, ctx: instance.ctx });
     }
+    flushAppEvents(state);
   }
 
   /** The banner above the frame: the last error, and its stack under it when there is one. */
@@ -422,6 +591,66 @@ export function createExtensionHost({ document, window, sandboxUrl, getState, di
       case 'analytics':
         log.debug?.(`[${instance.ext.handle}] analytics`, data.name, data.data);
         break;
+      case 'appEvent': {
+        if (typeof data.eventHandle !== 'string' || data.eventHandle.length === 0) {
+          if (data.id !== undefined) {
+            post(instance, { type: 'result', id: data.id, result: { success: false, error: 'eventHandle must be a non-empty string.' } });
+          }
+          break;
+        }
+        const attributes = sanitizeAppEventAttributes(data.attributes);
+        const state = getState();
+        const customerAccount = isCustomerAccountTarget(instance.target);
+        const pcdError = protectedCustomerDataError(attributes, state, instance.ext, customerAccount);
+        if (pcdError) {
+          if (data.id !== undefined) {
+            post(instance, { type: 'result', id: data.id, result: { success: false, error: pcdError } });
+          }
+          break;
+        }
+        if (!takeAppEventToken(instance.ext.handle)) {
+          if (data.id !== undefined) {
+            post(instance, { type: 'result', id: data.id, result: { success: false, error: 'Exceeded emission rate limit.' } });
+          }
+          break;
+        }
+        const record = {
+          handle: instance.ext.handle,
+          target: instance.target,
+          eventHandle: data.eventHandle,
+          attributes,
+        };
+        const privacy = resolveCustomerPrivacy(state);
+        if (privacy.allowedProcessing.analytics === false && privacy.visitorConsent.analytics === false) {
+          heldAppEvents.length = 0;
+        } else if ((!customerAccount && state?.variant === 'shop') || !privacy.allowedProcessing.analytics) {
+          holdAppEvent(record, instance);
+        } else {
+          recordAppEvent(record, instance);
+        }
+        if (data.id !== undefined) {
+          post(instance, { type: 'result', id: data.id, result: { success: true } });
+        }
+        break;
+      }
+      case 'trackingConsent': {
+        if (!data.consent || typeof data.consent !== 'object') break;
+        const delta = {};
+        let changed = false;
+        for (const key of CONSENT_KEYS) {
+          if (typeof data.consent[key] === 'boolean') {
+            delta[key] = data.consent[key];
+            changed = true;
+          }
+        }
+        if (!changed) break;
+        consentOverride = { ...(consentOverride ?? {}), ...delta };
+        for (const targetInstance of instances) {
+          if (targetInstance.ready) post(targetInstance, { type: 'trackingConsent', consent: { ...consentOverride } });
+        }
+        flushAppEvents();
+        break;
+      }
       case 'log':
         log[data.level]?.(`[${instance.ext.handle}]`, ...(data.args ?? []));
         break;
@@ -561,6 +790,8 @@ export function createExtensionHost({ document, window, sandboxUrl, getState, di
     refusals,
     /** `[{handle, target, message, stack}]`: what the extensions threw since the page loaded. */
     errors: () => [...reported.values()],
+    /** `[{handle, target, eventHandle, attributes}]`: app events emitted via `shopify.appEvents.emit()`. */
+    appEvents: () => [...emitted],
     attach,
     detach,
     update,
