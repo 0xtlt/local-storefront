@@ -1,9 +1,10 @@
 {
- "source": "@shopify/dev-mcp@1.17.0, package/dist/data/admin_2027-01.json.gz (sha256 f651c221109dbc55601ab7a85353f3b82fec8ec9bbf9f260440139e28c7e8a7a)",
+ "source": "@shopify/dev-mcp@1.19.3, package/dist/data/admin_2027-01.json.gz (sha256 018f463e0f3bef18781dc9225bd38232de223d64360e83e8f2110e03b89d1f46)",
  "connections": {
   "Article": {
    "comments": [
     ["default", "string"],
+    ["article_id", "id"],
     ["created_at", "time"],
     ["id", "id"],
     ["published_at", "time"],
@@ -13,6 +14,7 @@
    ],
    "commentsCount": [
     ["default", "string"],
+    ["article_id", "id"],
     ["created_at", "time"],
     ["id", "id"],
     ["published_at", "time"],
@@ -36,6 +38,24 @@
     ["owner_type", "string"],
     ["type", "string"],
     ["updated_at", "time"]
+   ]
+  },
+  "Batch": {
+   "events": [
+    ["action", "string"],
+    ["comments", "boolean"],
+    ["created_at", "time"],
+    ["id", "id"],
+    ["subject_type", "string"]
+   ]
+  },
+  "BatchStep": {
+   "events": [
+    ["action", "string"],
+    ["comments", "boolean"],
+    ["created_at", "time"],
+    ["id", "id"],
+    ["subject_type", "string"]
    ]
   },
   "Blog": {
@@ -59,18 +79,21 @@
   },
   "CalculatedOrder": {
    "lineItems": [
+    ["created_at", "time"],
     ["editable", "boolean"],
     ["id", "id"]
    ]
   },
   "CashDrawer": {
    "cashActivities": [
+    ["created_at", "time"],
     ["id", "id"],
     ["type", "string"]
    ]
   },
   "CashTrackingSession": {
    "cashTransactions": [
+    ["created_at", "time"],
     ["id", "id"],
     ["kind", "string"],
     ["processed_at", "time"]
@@ -270,6 +293,7 @@
     ["updated_at", "time"]
    ],
    "storeCreditAccounts": [
+    ["created_at", "time"],
     ["currency_code", "string"],
     ["id", "id"]
    ]
@@ -350,6 +374,7 @@
     ["updated_at", "time"]
    ],
    "storeCreditAccounts": [
+    ["created_at", "time"],
     ["currency_code", "string"],
     ["id", "id"]
    ]
@@ -383,6 +408,23 @@
     ["pickup_in_store", "string"],
     ["province", "string"],
     ["zip", "string"]
+   ]
+  },
+  "Directory": {
+   "files": [
+    ["default", "string"],
+    ["created_at", "time"],
+    ["filename", "string"],
+    ["id", "id"],
+    ["ids", "string"],
+    ["media_type", "string"],
+    ["original_upload_size", "string"],
+    ["parent_directory_id", "id"],
+    ["parent_directory_path", "string"],
+    ["product_id", "string"],
+    ["status", "string"],
+    ["updated_at", "time"],
+    ["used_in", "string"]
    ]
   },
   "DiscountAutomaticApp": {
@@ -434,6 +476,7 @@
   "DiscountCodeApp": {
    "codes": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"],
     ["times_used", "integer"]
    ],
@@ -444,6 +487,7 @@
   "DiscountCodeBasic": {
    "codes": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"],
     ["times_used", "integer"]
    ],
@@ -454,6 +498,7 @@
   "DiscountCodeBxgy": {
    "codes": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"],
     ["times_used", "integer"]
    ],
@@ -464,6 +509,7 @@
   "DiscountCodeFreeShipping": {
    "codes": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"],
     ["times_used", "integer"]
    ],
@@ -565,6 +611,7 @@
   },
   "HasStoreCreditAccounts": {
    "storeCreditAccounts": [
+    ["created_at", "time"],
     ["currency_code", "string"],
     ["id", "id"]
    ]
@@ -588,6 +635,7 @@
   "InventoryPurchaseOrder": {
    "lineItems": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"],
     ["incoming_quantity", "integer"],
     ["supplier_sku", "string"],
@@ -599,10 +647,12 @@
   "InventoryShipment": {
    "lineItems": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"]
    ],
    "lineItemsCount": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"]
    ]
   },
@@ -616,10 +666,12 @@
    ],
    "lineItems": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"]
    ],
    "lineItemsCount": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"]
    ],
    "metafieldDefinitions": [
@@ -667,6 +719,7 @@
   "MarketCatalog": {
    "marketsCount": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"],
     ["market_condition_types", "string"],
     ["market_type", "string"],
@@ -677,6 +730,7 @@
   },
   "Order": {
    "agreements": [
+    ["created_at", "time"],
     ["happened_at", "time"],
     ["id", "id"]
    ],
@@ -705,6 +759,7 @@
     ["updated_at", "time"]
    ],
    "returns": [
+    ["created_at", "time"],
     ["id", "id"],
     ["status", "string"]
    ]
@@ -742,6 +797,7 @@
   },
   "PointOfSaleDevicePaymentSession": {
    "cashActivities": [
+    ["created_at", "time"],
     ["id", "id"],
     ["type", "string"]
    ]
@@ -757,6 +813,7 @@
    "collections": [
     ["default", "string"],
     ["collection_type", "string"],
+    ["created_at", "time"],
     ["handle", "string"],
     ["id", "id"],
     ["product_id", "id"],
@@ -774,6 +831,7 @@
     ["subject_type", "string"]
    ],
    "media": [
+    ["created_at", "time"],
     ["id", "id"],
     ["media_type", "string"]
    ],
@@ -1025,6 +1083,7 @@
    ],
    "analyticsTargets": [
     ["default", "string"],
+    ["created_at", "time"],
     ["end_date", "date"],
     ["filters", "string"],
     ["id", "id"],
@@ -1055,6 +1114,15 @@
     ["tag", "string"],
     ["type", "string"]
    ],
+   "batches": [
+    ["assigned_to", "id"],
+    ["created_at", "time"],
+    ["id", "id"],
+    ["item_count", "integer"],
+    ["name", "string"],
+    ["status", "string"],
+    ["updated_at", "time"]
+   ],
    "blogs": [
     ["default", "string"],
     ["created_at", "time"],
@@ -1079,14 +1147,17 @@
    ],
    "carrierServices": [
     ["active", "boolean"],
+    ["created_at", "time"],
     ["id", "id"]
    ],
    "cashDrawers": [
+    ["created_at", "time"],
     ["id", "id"],
     ["location_id", "id"]
    ],
    "cashTrackingSessions": [
     ["closing_time", "time"],
+    ["created_at", "time"],
     ["id", "id"],
     ["location_id", "id"],
     ["opening_time", "time"],
@@ -1118,12 +1189,14 @@
     ["title", "string"]
    ],
    "checkoutAndAccountsConfigurations": [
+    ["created_at", "time"],
     ["id", "id"],
     ["is_published", "boolean"],
     ["one_page_checkout_enabled", "boolean"],
     ["typ_osp_pages_enabled", "boolean"]
    ],
    "checkoutProfiles": [
+    ["created_at", "time"],
     ["id", "id"],
     ["is_published", "boolean"]
    ],
@@ -1146,6 +1219,7 @@
    "collections": [
     ["default", "string"],
     ["collection_type", "string"],
+    ["created_at", "time"],
     ["handle", "string"],
     ["id", "id"],
     ["product_id", "id"],
@@ -1158,6 +1232,7 @@
    "collectionsCount": [
     ["default", "string"],
     ["collection_type", "string"],
+    ["created_at", "time"],
     ["handle", "string"],
     ["id", "id"],
     ["product_id", "id"],
@@ -1169,6 +1244,7 @@
    ],
    "comments": [
     ["default", "string"],
+    ["article_id", "id"],
     ["created_at", "time"],
     ["id", "id"],
     ["published_at", "time"],
@@ -1233,12 +1309,14 @@
     ["occurred_at", "time"]
    ],
    "deliveryCustomizations": [
+    ["created_at", "time"],
     ["enabled", "boolean"],
     ["function_id", "string"],
     ["id", "id"]
    ],
    "discountCodesCount": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"],
     ["times_used", "integer"]
    ],
@@ -1290,6 +1368,7 @@
    ],
    "discountRedeemCodeSavedSearches": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"],
     ["times_used", "integer"]
    ],
@@ -1346,10 +1425,36 @@
     ["ids", "string"],
     ["media_type", "string"],
     ["original_upload_size", "string"],
+    ["parent_directory_id", "id"],
+    ["parent_directory_path", "string"],
     ["product_id", "string"],
     ["status", "string"],
     ["updated_at", "time"],
     ["used_in", "string"]
+   ],
+   "filesCount": [
+    ["default", "string"],
+    ["created_at", "time"],
+    ["filename", "string"],
+    ["id", "id"],
+    ["ids", "string"],
+    ["media_type", "string"],
+    ["original_upload_size", "string"],
+    ["parent_directory_id", "id"],
+    ["parent_directory_path", "string"],
+    ["product_id", "string"],
+    ["status", "string"],
+    ["updated_at", "time"],
+    ["used_in", "string"]
+   ],
+   "fulfillmentOrderBatches": [
+    ["assigned_to", "id"],
+    ["created_at", "time"],
+    ["id", "id"],
+    ["item_count", "integer"],
+    ["name", "string"],
+    ["status", "string"],
+    ["updated_at", "time"]
    ],
    "fulfillmentOrders": [
     ["default", "string"],
@@ -1395,6 +1500,7 @@
    ],
    "inventoryShipments": [
     ["barcode", "string"],
+    ["created_at", "time"],
     ["destination_id", "id"],
     ["id", "id"],
     ["status", "string"],
@@ -1462,6 +1568,7 @@
    ],
    "marketingEvents": [
     ["app_id", "id"],
+    ["created_at", "time"],
     ["description", "string"],
     ["id", "id"],
     ["started_at", "time"],
@@ -1469,6 +1576,7 @@
    ],
    "markets": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"],
     ["market_condition_types", "string"],
     ["market_type", "string"],
@@ -1478,6 +1586,7 @@
    ],
    "menus": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"],
     ["title", "string"]
    ],
@@ -1492,6 +1601,7 @@
     ["updated_at", "time"]
    ],
    "metaobjects": [
+    ["created_at", "time"],
     ["display_name", "string"],
     ["fields.{key}", "mixed"],
     ["handle", "string"],
@@ -1597,6 +1707,7 @@
     ["updated_at", "time"]
    ],
    "paymentCustomizations": [
+    ["created_at", "time"],
     ["enabled", "boolean"],
     ["function_id", "string"],
     ["id", "id"]
@@ -1604,6 +1715,7 @@
    "pointOfSaleDevicePaymentSessions": [
     ["closing_date", "date"],
     ["closing_time", "time"],
+    ["created_at", "time"],
     ["id", "id"],
     ["is_open", "boolean"],
     ["location_id", "id"],
@@ -1615,6 +1727,7 @@
     ["default", "string"],
     ["barcode", "string"],
     ["collection", "string"],
+    ["created_at", "time"],
     ["delivery_profile_id", "id"],
     ["exclude_composite", "boolean"],
     ["exclude_variants_with_components", "boolean"],
@@ -1642,6 +1755,9 @@
     ["title", "string"],
     ["updated_at", "time"],
     ["vendor", "string"]
+   ],
+   "productVariantsCount": [
+    ["created_at", "time"]
    ],
    "products": [
     ["default", "string"],
@@ -1730,6 +1846,7 @@
    "rollouts": [
     ["default", "string"],
     ["change_type", "string"],
+    ["created_at", "time"],
     ["id", "id"],
     ["name", "string"],
     ["status", "string"]
@@ -1742,6 +1859,7 @@
    ],
    "segments": [
     ["default", "string"],
+    ["created_at", "time"],
     ["id", "id"],
     ["name", "string"]
    ],
@@ -1763,6 +1881,7 @@
    ],
    "staffMembers": [
     ["account_type", "string"],
+    ["created_at", "time"],
     ["email", "string"],
     ["first_name", "string"],
     ["id", "id"],
@@ -1820,7 +1939,10 @@
   },
   "RolloutTreatment": {
    "changes": [
+    ["catalog_id", "string"],
+    ["checkout_and_accounts_configuration_id", "string"],
     ["discount_id", "string"],
+    ["theme_id", "string"],
     ["type", "string"]
    ]
   },
@@ -1850,6 +1972,7 @@
    "collections": [
     ["default", "string"],
     ["collection_type", "string"],
+    ["created_at", "time"],
     ["handle", "string"],
     ["id", "id"],
     ["product_id", "id"],
@@ -1966,6 +2089,7 @@
     ["default", "string"],
     ["barcode", "string"],
     ["collection", "string"],
+    ["created_at", "time"],
     ["delivery_profile_id", "id"],
     ["exclude_composite", "boolean"],
     ["exclude_variants_with_components", "boolean"],
@@ -2038,6 +2162,7 @@
    "balanceTransactions": [
     ["default", "string"],
     ["available_on", "time"],
+    ["created_at", "time"],
     ["credit_card_last4", "string"],
     ["currency", "string"],
     ["id", "id"],
@@ -2081,6 +2206,7 @@
   },
   "StoreCreditAccount": {
    "transactions": [
+    ["created_at", "time"],
     ["expires_at", "time"],
     ["id", "id"],
     ["type", "string"]

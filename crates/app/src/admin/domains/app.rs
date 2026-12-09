@@ -170,6 +170,7 @@ pub fn seed(seed: &mut Seed) {
     seed.insert(json!({
         "__typename": "App",
         "id": app_gid,
+        "createdAt": created,
         "title": app.and_then(|app| app.name.clone()).unwrap_or_else(|| LOCAL_APP_TITLE.to_string()),
         "handle": handle,
         "apiKey": client_id,
@@ -192,6 +193,7 @@ pub fn seed(seed: &mut Seed) {
     seed.insert(json!({
         "__typename": "AppInstallation",
         "id": installation,
+        "createdAt": created,
         "app": app_gid,
         "accessScopes": scopes,
         "launchUrl": format!(

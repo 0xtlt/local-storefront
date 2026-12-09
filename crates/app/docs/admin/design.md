@@ -122,7 +122,7 @@ validate, coerce the variables) then `Prepared::requested_cost` and `Prepared::e
 ### Schema
 
 `tools/admin/admin_schema.mjs` (`mise run admin:schema -- --version <v>`) writes
-`schemas/admin/<v>/admin.graphql` from the introspection of the pinned `@shopify/dev-mcp@1.17.0`
+`schemas/admin/<v>/admin.graphql` from the introspection of the pinned `@shopify/dev-mcp@1.19.3`
 (SHA-256 checked; shopify.dev's public proxy for a version it lacks): every
 description, deprecation reason, default value, `@oneOf`, and the six directives the schema
 declares (`@idempotent`, `@oneOf`, `@include`, `@skip`, `@deprecated`, `@specifiedBy`), in the
@@ -365,17 +365,22 @@ MERCHANT_READ instead. Removed in API version 2027-01." 2027-01 removes them; it
   Shopify does not say what it answers for such a definition in 2027-01: lsf reads the
   deprecation reason as the mapping.
 
-The rest of what 2027-01 changes needs no code but two adapters: `QueryRoot.automaticDiscounts`,
+The rest of what 2027-01 changes needs eight more adapters in `V2027_01` (one `Typename`, one
+`Field`, and six `Payload` adapters): `QueryRoot.automaticDiscounts`,
 `Mutation.marketCurrencySettingsUpdate`, `StandardMetaobjectDefinitionFieldTemplate
 .visibleToStorefrontApi` and the collection sources' `metafieldInteger` are removed (refused by
 the schema; a condition made with it in 2026-10 reads in 2027-01 as the
 `CollectionSourceInclusionConditionMetafieldInt` that "replaces this one entirely", through a
-`Typename` adapter and a `Field` one for its `value`, a `String` there); `InventoryItemMeasurement.packedDimensions: BoxDimensions!` and
+`Typename` adapter and a `Field` one for its `value`, a `String` there);
+`InventoryItemMeasurement.packedDimensions: InventoryItemPackedDimensions!` and
 `Mutation.appDowngradeAccessScopes` are added (the first answered with a default, reported in
 `extensions.lsf.defaulted`; the second simulated, registered like any mutation: only 2027-01
-reaches it); new `MarketUserErrorCode` values. Its
-webhook topics and the keys of its example payloads are 2026-10's. `mise run admin:version`
-prints this list for a new version.
+reaches it); new `MarketUserErrorCode` values; the 2027-01 RC batch mutations and
+`identityProviderSubjectDelete` (in `NOT_SIMULATED_YET`, answering `LSF_NOT_SIMULATED`) and
+batch webhook topics (in `NOT_BUILT_YET`); and webhook payload additions (`rollouts/create` and
+`rollouts/update` `change_types`, `rollouts/resource_change_{added,removed,updated}`
+`change_type`, and `shop/update` `market_driven_shipping`, adapted via six `Adapter::Payload`
+entries). `mise run admin:version` prints this list for a new version.
 
 A **rename** would be declared the same way. Were 2027-01 to rename `Product.bodyHtml` to
 `Product.descriptionMarkup` and the `ProductInput.bodyHtml` field with it:
@@ -430,7 +435,7 @@ it is not what an app talks to unless it asks.
 
 1. `mise run admin:version -- <version>` (`tools/admin/add_version.mjs`). From one introspection
    (the pinned `@shopify/dev-mcp`, which ships `admin_<version>.json.gz` for the versions shopify.dev
-   lists: 2026-01 to 2027-01 and `unstable` in 1.17.0; else shopify.dev's public proxy of the
+   lists: 2026-01 to 2027-01 and `unstable` in 1.19.3; else shopify.dev's public proxy of the
    Admin API, `https://shopify.dev/admin-graphql-direct-proxy/<version>`, which answers
    introspection without a token, `requiredAccess` included; `LSF_ADMIN_SOURCE=shopify.dev`
    forces it) it writes `schemas/admin/<version>/` (`admin.graphql`, `.br`, `introspection.graphql`,
@@ -1138,7 +1143,7 @@ and reports it in `extensions.lsf.defaulted`. The values chosen where Shopify ha
 are marked *(chosen)*.
 
 Fidelity: field names, types and enum values were checked against the 2026-10 introspection of
-`@shopify/dev-mcp@1.17.0` (SHA-256 f651c221…), and every seeded record of the demo store and of
+`@shopify/dev-mcp@1.19.3` (SHA-256 018f463e…), and every seeded record of the demo store and of
 `tests/fixtures/rich` is checked against the SDL by the shape checker (`tests/support/shape.rs`).
 Checked on shopify.dev: `Money` reads `"20.00"` and `MoneyV2.amount` `"10.0"`
 (`productVariant` examples), the categories of the metafield types
@@ -1974,16 +1979,17 @@ back, and those that apply. A reset of the shops keeps them, as it keeps the stu
 An app on Shopify App Pricing reads its plan from the Partner API (`activeSubscription`) and its
 history from it (`events`, and the older `app { events }`). lsf serves it at Shopify's path on
 its own origin, `/<partner id>/api/<version>/graphql.json`: `api::partner::handle` checks the
-version (2026-07, 2026-10 and 2027-01, whose introspections are the same), the token
+version (2026-07, 2026-10 and 2027-01), the token
 (`X-Shopify-Access-Token`, `partner::token`) and the Partner ID (`partner::partner_id`), both the
 same every run for the client id, and answers Shopify's errors (`401` "Invalid access token",
 `404` "Invalid API version", `400` past 50000 characters). The module's header has the sources,
 what the pages contradict, and lsf's choices.
 
-- **The schema** is Shopify's whole 2026-10 one, from the pinned `@shopify/dev-mcp`
-  (`tools/admin/partner_schema.mjs` writes `schemas/partner/2026-10/`; `mise run
+- **The schema** is Shopify's whole 2026-10 one (shared by 2026-07 and 2026-10) and 2027-01's
+  (adding `ThemeSale.shopEmail`), from the pinned `@shopify/dev-mcp`
+  (`tools/admin/partner_schema.mjs` writes `schemas/partner/<version>/`; `mise run
   partner:schema`), parsed by `admin::schema` and run by `admin::graphql` without a cost
-  (`partner::execute`): validation and introspection are Shopify's. The resolver answers
+  (`partner::execute_version`): validation and introspection are Shopify's. The resolver answers
   `activeSubscription`, `events` and `App.events`; another root field answers
   `LSF_NOT_SIMULATED`.
 - **The data** is read once per request (`partner::Organization`, `ShopView::of` for each shop

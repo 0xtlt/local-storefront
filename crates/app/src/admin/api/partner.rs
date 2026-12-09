@@ -58,7 +58,7 @@ pub(super) fn handle(
                     .enumerate()
                     .all(|(at, byte)| at == 4 || byte.is_ascii_digit()));
         let reason = format!(
-            "lsf serves the Partner API versions {} (one schema, Shopify's 2026-10): not {version}",
+            "lsf serves the Partner API versions {}: not {version}",
             served()
         );
         return if known {
@@ -100,7 +100,7 @@ pub(super) fn handle(
             None,
         );
     }
-    let answer = partner::execute(&organization(api), &query);
+    let answer = partner::execute_version(version, &organization(api), &query);
     HttpResponse::json(200, &answer)
 }
 

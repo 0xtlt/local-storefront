@@ -7,8 +7,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const PACKAGE = "@shopify/dev-mcp@1.17.0";
-export const SHA256 = "f651c221109dbc55601ab7a85353f3b82fec8ec9bbf9f260440139e28c7e8a7a";
+export const PACKAGE = "@shopify/dev-mcp@1.19.3";
+export const SHA256 = "018f463e0f3bef18781dc9225bd38232de223d64360e83e8f2110e03b89d1f46";
 
 let unpacked = null;
 

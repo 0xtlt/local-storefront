@@ -31,9 +31,9 @@
 //!   `gid://partners/Shop/1234`).
 //! - Versions: the pinned `@shopify/dev-mcp` lists 2026-01, 2026-04, 2026-07, 2026-10 (latest),
 //!   2027-01 (release candidate) and unstable; `activeSubscription` and `events` came in 2026-07,
-//!   and 2026-07, 2026-10 and 2027-01 have the same introspection (`tools/admin/partner_schema.mjs`
-//!   says so). lsf serves those three with one schema, Shopify's whole 2026-10 one
-//!   (`schemas/partner/2026-10/partner.graphql`), so that a query valid on Shopify is valid here.
+//!   2026-07 and 2026-10 share Shopify's 2026-10 schema (`schemas/partner/2026-10/partner.graphql`),
+//!   and 2027-01 uses its own (`schemas/partner/2027-01/partner.graphql`, which adds
+//!   `ThemeSale.shopEmail`), so that a query valid on Shopify is valid here.
 //!
 //! What lsf answers: `activeSubscription`, `events`, and `app(id:)` with its `events`, the
 //! fields an app reads its plan and its history with. Every other root field (`transactions`,
@@ -69,7 +69,8 @@ use crate::admin::graphql::{self, FieldContext, FieldError, Output, Request, Res
 use crate::admin::schema::Schema;
 use crate::admin::state::{ShopState, gid_number, value};
 
-/// The versions lsf serves: those whose schema is the one of `schemas/partner/2026-10`.
+/// The versions lsf serves: 2026-07 and 2026-10 share `schemas/partner/2026-10`; 2027-01 uses
+/// `schemas/partner/2027-01`.
 pub const VERSIONS: [&str; 3] = ["2026-07", "2026-10", "2027-01"];
 
 /// The version lsf prints and documents: Shopify's latest stable one.
@@ -91,17 +92,32 @@ const MAX_RANGE_DAYS: i64 = 365;
 /// The code of an error for what lsf does not simulate, as the Admin API's.
 pub const NOT_SIMULATED: &str = "LSF_NOT_SIMULATED";
 
-/// The schema of the Partner API, parsed the first time a request asks for it: Shopify's 2026-10
-/// introspection, written by `tools/admin/partner_schema.mjs`.
+/// The default schema of the Partner API (2026-10), parsed the first time a request asks for it.
 pub fn schema() -> &'static Schema {
-    static PARSED: OnceLock<Schema> = OnceLock::new();
-    PARSED.get_or_init(|| {
-        Schema::parse(
-            include_str!("../../schemas/partner/2026-10/partner.graphql"),
-            include_str!("../../schemas/partner/2026-10/introspection.graphql"),
-        )
-        .unwrap_or_else(|error| panic!("the Partner API schema of lsf parses: {error}"))
-    })
+    schema_for(DEFAULT_VERSION)
+}
+
+/// The schema of the Partner API for `version`, parsed on first use: 2027-01 has its own
+/// introspection (`schemas/partner/2027-01`), while 2026-07 and 2026-10 share 2026-10's.
+pub fn schema_for(version: &str) -> &'static Schema {
+    static V2026_10: OnceLock<Schema> = OnceLock::new();
+    static V2027_01: OnceLock<Schema> = OnceLock::new();
+    match version {
+        "2027-01" => V2027_01.get_or_init(|| {
+            Schema::parse(
+                include_str!("../../schemas/partner/2027-01/partner.graphql"),
+                include_str!("../../schemas/partner/2027-01/introspection.graphql"),
+            )
+            .unwrap_or_else(|error| panic!("the 2027-01 Partner API schema of lsf parses: {error}"))
+        }),
+        _ => V2026_10.get_or_init(|| {
+            Schema::parse(
+                include_str!("../../schemas/partner/2026-10/partner.graphql"),
+                include_str!("../../schemas/partner/2026-10/introspection.graphql"),
+            )
+            .unwrap_or_else(|error| panic!("the Partner API schema of lsf parses: {error}"))
+        }),
+    }
 }
 
 /// The Partner ID of the organization that owns the app of `client_id`: seven digits, as the
@@ -197,11 +213,17 @@ impl ShopView {
     }
 }
 
-/// Runs a request of the Partner API over the organization: the answer's JSON, `errors` first
-/// when there are some, then `data`. No `extensions.cost`: the Partner API has no query cost.
+/// Runs a request of the Partner API over the organization in [`DEFAULT_VERSION`]: the answer's
+/// JSON, `errors` first when there are some, then `data`. No `extensions.cost`: the Partner API
+/// has no query cost.
 pub fn execute(org: &Organization, request: &Request) -> Value {
+    execute_version(DEFAULT_VERSION, org, request)
+}
+
+/// Runs a request of the Partner API over the organization against the schema of `version`.
+pub fn execute_version(version: &str, org: &Organization, request: &Request) -> Value {
     let prepared = match graphql::prepare(
-        schema(),
+        schema_for(version),
         &request.query,
         request.operation_name.as_deref(),
         &request.variables,
@@ -699,6 +721,16 @@ mod tests {
         assert!(schema.is_possible("PartnerEvent", "SubscriptionStatus"));
         assert!(schema.is_possible("AppEvent", "SubscriptionChargeActivated"));
         assert!(schema.is_possible("Price", "FlatRatePrice"));
+        assert!(
+            schema_for("2026-10")
+                .field("ThemeSale", "shopEmail")
+                .is_none()
+        );
+        assert!(
+            schema_for("2027-01")
+                .field("ThemeSale", "shopEmail")
+                .is_some()
+        );
     }
 
     #[test]

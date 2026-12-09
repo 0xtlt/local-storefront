@@ -1040,7 +1040,8 @@ fn creates_updates_and_deletes_pages() {
         blank["data"]["pageCreate"]["userErrors"],
         json!([{"field": ["page", "title"], "code": "BLANK"}, {"field": ["page", "publishDate"], "code": "INVALID_PUBLISH_DATE"}])
     );
-    // A metafield check's code the page's enum lacks is its INVALID.
+    // `PageCreateUserErrorCode` includes `TOO_SHORT`; a metafield check's code the page's enum
+    // lacks (`APP_NOT_AUTHORIZED`) is its `INVALID`.
     let short = run(
         &mut shop,
         "mutation { pageCreate(page: {title: \"x\", metafields: [{namespace: \"ab\", key: \"cd\", type: \"boolean\", value: \"true\"}]}) { userErrors { field code } } }",
@@ -1048,6 +1049,15 @@ fn creates_updates_and_deletes_pages() {
     );
     assert_eq!(
         short["data"]["pageCreate"]["userErrors"],
+        json!([{"field": ["page", "metafields", "0", "namespace"], "code": "TOO_SHORT"}])
+    );
+    let foreign = run(
+        &mut shop,
+        "mutation { pageCreate(page: {title: \"x\", metafields: [{namespace: \"app--999--x\", key: \"cd\", type: \"boolean\", value: \"true\"}]}) { userErrors { field code } } }",
+        Value::Null,
+    );
+    assert_eq!(
+        foreign["data"]["pageCreate"]["userErrors"],
         json!([{"field": ["page", "metafields", "0", "namespace"], "code": "INVALID"}])
     );
 

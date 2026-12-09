@@ -560,7 +560,12 @@ fn the_compliance_payloads_name_the_shop() {
         Some(json!({
             "shop_id": 7,
             "shop_domain": "my-shop.myshopify.com",
-            "customer": {"id": 3, "email": "jane@example.com", "phone": null},
+            "customer": {
+                "id": 3,
+                "admin_graphql_api_id": "gid://shopify/Customer/3",
+                "email": "jane@example.com",
+                "phone": null,
+            },
             "orders_to_redact": [10, 11],
         }))
     );

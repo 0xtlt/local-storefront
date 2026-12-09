@@ -807,11 +807,15 @@ fn the_lines_and_discounts_of_a_draft_change_until_it_commits() {
     assert_eq!(errors[0]["field"], json!(["discountId"]));
 
     // A code that is not one of the shop's is kept, rejected.
-    let code = r#"mutation($draft: ID!, $code: String!) { subscriptionDraftDiscountCodeApply(draftId: $draft, redeemCode: $code) { appliedDiscount { redeemCode rejectionReason } userErrors { field message code } } }"#;
+    let code = r#"mutation($draft: ID!, $code: String!) { subscriptionDraftDiscountCodeApply(draftId: $draft, redeemCode: $code) { appliedDiscount { createdAt redeemCode rejectionReason } userErrors { field message code } } }"#;
     let answer = run(&mut shop, code, json!({"draft": draft, "code": "NOPE"}));
     assert_eq!(
         data(&answer, "subscriptionDraftDiscountCodeApply")["appliedDiscount"],
-        json!({"redeemCode": "NOPE", "rejectionReason": "NOT_FOUND"})
+        json!({"createdAt": "2026-01-15T12:00:00Z", "redeemCode": "NOPE", "rejectionReason": "NOT_FOUND"})
+    );
+    assert!(
+        answer.pointer("/extensions/lsf/defaulted").is_none(),
+        "SubscriptionAppliedCodeDiscount.createdAt should not be defaulted: {answer:#}"
     );
     let errors = refused(
         &mut shop,
@@ -2156,6 +2160,156 @@ fn an_update_calculation_restates_the_lines_and_keeps_the_rest() {
         "subscriptionContractUpdateCalculate",
     );
     assert_eq!(errors[0]["code"], json!("CONTRACT_TERMINATED"));
+}
+
+#[test]
+fn an_update_calculation_preserves_created_at_on_restated_lines_and_discounts() {
+    let mut shop = shop();
+    let variant = variant(&shop);
+    let mut input = calculation_input(&shop);
+    input["lines"][0]["productVariantLine"]["discounts"] = json!([{
+        "title": "Line 10%",
+        "value": {"percentage": 10},
+        "recurringCycleLimit": 0,
+    }]);
+    input["manualDiscounts"] = json!([
+        {"orderDiscount": {"title": "Order 5%", "value": {"percentage": 5}, "recurringCycleLimit": 0}},
+        {"deliveryDiscount": {"title": "Free shipping", "value": {"percentage": 100}, "recurringCycleLimit": 3}},
+    ]);
+    let answer = run(&mut shop, CREATE_CALCULATE, json!({"input": input}));
+    let pending = data(&answer, "subscriptionContractCreateCalculate")
+        ["subscriptionContractCalculation"]["id"]
+        .clone();
+    let committed = run(&mut shop, CALCULATION_COMMIT, json!({"id": pending}));
+    let id = data(&committed, "subscriptionContractCalculationCommit")["contract"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let read_contract = r#"query($id: ID!) {
+      subscriptionContract(id: $id) {
+        lines(first: 10) { nodes { id createdAt quantity } }
+        discounts(first: 10) { nodes { ... on SubscriptionManualDiscount { id createdAt title targetType } } }
+      }
+    }"#;
+    let before = run(&mut shop, read_contract, json!({"id": id}));
+    let before_contract = &before["data"]["subscriptionContract"];
+    let original_line_id = before_contract["lines"]["nodes"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        before_contract["lines"]["nodes"][0]["createdAt"],
+        json!("2026-01-15T12:00:00Z")
+    );
+    let before_discounts = before_contract["discounts"]["nodes"].as_array().unwrap();
+    let find_discount_id = |title: &str| {
+        before_discounts
+            .iter()
+            .find(|d| d["title"] == json!(title))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let line_discount_id = find_discount_id("Line 10%");
+    let order_discount_id = find_discount_id("Order 5%");
+    let delivery_discount_id = find_discount_id("Free shipping");
+    for discount in before_discounts {
+        assert_eq!(discount["createdAt"], json!("2026-01-15T12:00:00Z"));
+    }
+
+    // Advance clock before update calculate + commit: restated IDs must keep the original
+    // createdAt while newly added lines and discounts get the new timestamp.
+    at(&mut shop, "2026-02-01T12:00:00Z");
+    let update = r#"mutation($id: ID!, $input: SubscriptionContractCalculationContractUpdateInput!) {
+      subscriptionContractUpdateCalculate(contractId: $id, contractUpdateInput: $input) {
+        subscriptionContractCalculation { ... on SubscriptionContractCalculationPending { id } }
+        userErrors { field message code }
+      }
+    }"#;
+    let update_input = json!({
+        "withMerchandiseCustomizations": false,
+        "lines": [
+            {
+                "productVariantLine": {
+                    "id": original_line_id,
+                    "productVariantId": variant,
+                    "quantity": 3,
+                    "discounts": [
+                        {"id": line_discount_id, "title": "Line 15%", "value": {"percentage": 15}, "recurringCycleLimit": 0},
+                        {"title": "New line discount", "value": {"percentage": 5}, "recurringCycleLimit": 0},
+                    ],
+                }
+            },
+            {
+                "productVariantLine": {
+                    "productVariantId": variant,
+                    "quantity": 1,
+                    "discounts": [],
+                }
+            },
+        ],
+        "manualDiscounts": [
+            {"orderDiscount": {"id": order_discount_id, "title": "Order 8%", "value": {"percentage": 8}, "recurringCycleLimit": 0}},
+            {"deliveryDiscount": {"id": delivery_discount_id, "title": "Free shipping updated", "value": {"percentage": 100}, "recurringCycleLimit": 6}},
+            {"orderDiscount": {"title": "New order discount", "value": {"percentage": 2}, "recurringCycleLimit": 0}},
+        ],
+    });
+    let answer = run(&mut shop, update, json!({"id": id, "input": update_input}));
+    let calculation = data(&answer, "subscriptionContractUpdateCalculate")
+        ["subscriptionContractCalculation"]["id"]
+        .clone();
+
+    at(&mut shop, "2026-02-02T12:00:00Z");
+    run(&mut shop, CALCULATION_COMMIT, json!({"id": calculation}));
+
+    let after = run(&mut shop, read_contract, json!({"id": id}));
+    let after_contract = &after["data"]["subscriptionContract"];
+    let after_lines = after_contract["lines"]["nodes"].as_array().unwrap();
+    assert_eq!(after_lines.len(), 2);
+    let restated_line = after_lines
+        .iter()
+        .find(|line| line["id"] == json!(original_line_id))
+        .unwrap();
+    let new_line = after_lines
+        .iter()
+        .find(|line| line["id"] != json!(original_line_id))
+        .unwrap();
+    assert_eq!(restated_line["quantity"], json!(3));
+    assert_eq!(restated_line["createdAt"], json!("2026-01-15T12:00:00Z"));
+    assert_eq!(new_line["quantity"], json!(1));
+    assert_eq!(new_line["createdAt"], json!("2026-02-01T12:00:00Z"));
+
+    let after_discounts = after_contract["discounts"]["nodes"].as_array().unwrap();
+    assert_eq!(after_discounts.len(), 5);
+    let created_at_by_title = |title: &str| {
+        after_discounts
+            .iter()
+            .find(|d| d["title"] == json!(title))
+            .unwrap()["createdAt"]
+            .clone()
+    };
+    assert_eq!(
+        created_at_by_title("Line 15%"),
+        json!("2026-01-15T12:00:00Z")
+    );
+    assert_eq!(
+        created_at_by_title("Order 8%"),
+        json!("2026-01-15T12:00:00Z")
+    );
+    assert_eq!(
+        created_at_by_title("Free shipping updated"),
+        json!("2026-01-15T12:00:00Z")
+    );
+    assert_eq!(
+        created_at_by_title("New line discount"),
+        json!("2026-02-01T12:00:00Z")
+    );
+    assert_eq!(
+        created_at_by_title("New order discount"),
+        json!("2026-02-01T12:00:00Z")
+    );
 }
 
 #[test]

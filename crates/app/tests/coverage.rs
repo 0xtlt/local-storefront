@@ -16,7 +16,21 @@ use lsf_app::admin::{schema, webhooks};
 
 /// The mutations being written, which answer `LSF_NOT_SIMULATED` until they are. Empty when
 /// everything is simulated: take a mutation out once it is.
-const NOT_SIMULATED_YET: &[&str] = &[];
+const NOT_SIMULATED_YET: &[&str] = &[
+    // Added in the 2027-01 release candidate (`@shopify/dev-mcp@1.19.3`).
+    "batchAddItems",
+    "batchAddItemsByName",
+    "batchClose",
+    "batchCreate",
+    "batchDelete",
+    "batchMoveItems",
+    "batchRemoveItems",
+    "batchReopen",
+    "batchStepAssign",
+    "batchTransferItems",
+    "batchUpdate",
+    "identityProviderSubjectDelete",
+];
 
 /// The topics lsf builds no payload for, and why. It logs them as not sent rather than send a
 /// made-up body.
@@ -36,7 +50,26 @@ const NOT_BUILT: &[(&str, &str)] = &[
 ];
 
 /// The topics whose payload is being written: empty when every topic with an example is built.
-const NOT_BUILT_YET: &[&str] = &[];
+const NOT_BUILT_YET: &[&str] = &[
+    // Added in the 2027-01 release candidate (`@shopify/dev-mcp@1.19.3`).
+    "batch/action_completed",
+    "batch/action_created",
+    "batch/closed",
+    "batch/created",
+    "batch/deleted",
+    "batch/item_added",
+    "batch/item_moved",
+    "batch/item_removed",
+    "batch/item_transferred",
+    "batch/item_unverified",
+    "batch/item_verified",
+    "batch/renamed",
+    "batch/reopened",
+    "batch/step_assigned",
+    "batch/step_unassigned",
+    "batch_workflow/created",
+    "batch_workflow/version_published",
+];
 
 fn api() -> AdminApi {
     AdminApi::new(

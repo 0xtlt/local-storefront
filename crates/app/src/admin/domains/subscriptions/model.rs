@@ -814,6 +814,7 @@ pub fn line_record(
     let mut line = fields;
     line.remove("lsfPrice");
     line.insert("id".into(), json!(id));
+    line.insert("createdAt".into(), json!(state.timestamp()));
     line.insert("quantity".into(), json!(quantity));
     line.insert("currentPrice".into(), money(price, currency));
     line.insert(
@@ -970,8 +971,10 @@ pub fn discount_value(input: &Map<String, Value>, currency: &str) -> Option<Valu
 
 /// A `SubscriptionManualDiscount` on lines (`targetType: LINE_ITEM`) or on the delivery
 /// (`SHIPPING_LINE`).
+#[allow(clippy::too_many_arguments)]
 pub fn manual_discount(
     id: String,
+    created_at: &str,
     title: Option<&str>,
     target: &str,
     value: Value,
@@ -982,6 +985,7 @@ pub fn manual_discount(
     json!({
         "__typename": "SubscriptionManualDiscount",
         "id": id,
+        "createdAt": created_at,
         "title": title,
         "type": kind,
         "targetType": target,

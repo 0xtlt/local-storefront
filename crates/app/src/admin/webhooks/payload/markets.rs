@@ -45,6 +45,7 @@ pub(super) fn domain(record: &Map<String, Value>) -> Value {
     let localization = object(field(record, "localization"));
     json!({
         "id": id(record),
+        "admin_graphql_api_id": text(record, "id"),
         "host": text(record, "host"),
         "ssl_enabled": boolean(record, "sslEnabled", true),
         "localization": {

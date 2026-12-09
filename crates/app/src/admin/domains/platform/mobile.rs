@@ -134,6 +134,7 @@ fn create(m: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Value, FieldEr
     let state = m.state_mut();
     let id = state.new_gid("MobilePlatformApplication");
     record.insert("id".into(), json!(id));
+    record.insert("createdAt".into(), json!(state.timestamp()));
     state.insert(record);
     state.emit("mobile_platform_applications/create", &id);
     Ok(payload(json!({"mobilePlatformApplication": id}), &[]))

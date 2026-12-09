@@ -380,7 +380,8 @@ pub fn payload(topic: &str, record: &Record, lookup: &dyn Lookup) -> Option<Valu
         "collection_publications/create" | "collection_publications/update" => {
             catalog::resource_publication(record, "collection")
         }
-        "product_publications/delete" | "collection_publications/delete" => json!({"id": null}),
+        "product_publications/delete" => catalog::product_publication_deleted(record),
+        "collection_publications/delete" => json!({"id": null}),
         "selling_plan_groups/create" | "selling_plan_groups/update" => {
             catalog::selling_plan_group(record, lookup)
         }
