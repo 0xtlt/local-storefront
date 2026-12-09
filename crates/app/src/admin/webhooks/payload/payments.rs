@@ -240,6 +240,7 @@ pub(super) fn dispute(dispute: &Map<String, Value>) -> Value {
     let reason = field(dispute, "reasonDetails");
     json!({
         "id": id(dispute),
+        "admin_graphql_api_id": text(dispute, "id"),
         "order_id": ref_id(field(dispute, "order")),
         "type": lower(field(dispute, "type")),
         "amount": money_amount(amount),

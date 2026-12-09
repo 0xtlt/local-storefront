@@ -3,6 +3,7 @@
   "examples": {
     "app/scopes_update": {
       "id": 1,
+      "admin_graphql_api_id": "gid://shopify/AppInstallation/1",
       "shop_id": "gid://shopify/Shop/548380009",
       "previous": [
         "read_products"
@@ -1520,6 +1521,7 @@
       "shop_domain": "{shop}.myshopify.com",
       "customer": {
         "id": 191167,
+        "admin_graphql_api_id": "gid://shopify/Customer/191167",
         "email": "john@example.com",
         "phone": "555-625-1199"
       },
@@ -1641,6 +1643,7 @@
       "shop_domain": "{shop}.myshopify.com",
       "customer": {
         "id": 191167,
+        "admin_graphql_api_id": "gid://shopify/Customer/191167",
         "email": "john@example.com",
         "phone": "555-625-1199"
       },
@@ -1757,6 +1760,7 @@
     },
     "disputes/create": {
       "id": 285332461850802063,
+      "admin_graphql_api_id": "gid://shopify/ShopifyPaymentsDispute/285332461850802063",
       "order_id": 820982911946154508,
       "type": "chargeback",
       "amount": "11.50",
@@ -1771,6 +1775,7 @@
     },
     "disputes/update": {
       "id": 285332461850802063,
+      "admin_graphql_api_id": "gid://shopify/ShopifyPaymentsDispute/285332461850802063",
       "order_id": 820982911946154508,
       "type": "chargeback",
       "amount": "11.50",
@@ -1785,6 +1790,7 @@
     },
     "domains/create": {
       "id": 690933842,
+      "admin_graphql_api_id": "gid://shopify/Domain/690933842",
       "host": "jsmith.myshopify.com",
       "ssl_enabled": true,
       "localization": {
@@ -1795,6 +1801,7 @@
     },
     "domains/destroy": {
       "id": 690933842,
+      "admin_graphql_api_id": "gid://shopify/Domain/690933842",
       "host": "jsmith.myshopify.com",
       "ssl_enabled": true,
       "localization": {
@@ -1805,6 +1812,7 @@
     },
     "domains/update": {
       "id": 690933842,
+      "admin_graphql_api_id": "gid://shopify/Domain/690933842",
       "host": "jsmith.myshopify.com",
       "ssl_enabled": true,
       "localization": {
@@ -8594,7 +8602,9 @@
       "product_id": 788032119674292922
     },
     "product_publications/delete": {
-      "id": null
+      "id": null,
+      "product_id": 788032119674292922,
+      "publication_id": 123456
     },
     "product_publications/update": {
       "id": null,

@@ -36,6 +36,9 @@ use crate::admin::state::Record;
 ///   made with `metafieldInteger` reads as one of those there (its `value` a `String`, as the
 ///   new type has it), not as the first possible type of the interface, which was
 ///   `…MetafieldBoolean`. Its `id` is the one it was made with.
+/// - `rollouts/create` and `rollouts/update` add `change_types` after `schedule`,
+///   `rollouts/resource_change_{added,removed,updated}` add `change_type` after `change_id`, and
+///   `shop/update` adds `market_driven_shipping` at the end.
 pub const V2027_01: &[Adapter] = &[
     Adapter::Field {
         type_name: "MetaobjectAccess",
@@ -50,6 +53,30 @@ pub const V2027_01: &[Adapter] = &[
         type_name: "CollectionSourceInclusionConditionMetafieldInt",
         field: "value",
         read: integer_as_string,
+    },
+    Adapter::Payload {
+        topic: "rollouts/create",
+        write: rollout_payload_2027_01,
+    },
+    Adapter::Payload {
+        topic: "rollouts/update",
+        write: rollout_payload_2027_01,
+    },
+    Adapter::Payload {
+        topic: "rollouts/resource_change_added",
+        write: rollout_change_payload_2027_01,
+    },
+    Adapter::Payload {
+        topic: "rollouts/resource_change_removed",
+        write: rollout_change_payload_2027_01,
+    },
+    Adapter::Payload {
+        topic: "rollouts/resource_change_updated",
+        write: rollout_change_payload_2027_01,
+    },
+    Adapter::Payload {
+        topic: "shop/update",
+        write: shop_update_payload_2027_01,
     },
 ];
 
@@ -70,6 +97,57 @@ fn integer_as_string(condition: &Record) -> Option<Value> {
         Value::Number(number) => json!(number.to_string()),
         _ => value.clone(),
     })
+}
+
+/// Inserts `key: value` right after `after` in a JSON object (or at the end if `after` is absent),
+/// doing nothing if `key` is already present.
+fn insert_after(payload: &mut Value, after: &str, key: &str, value: Value) {
+    let Some(map) = payload.as_object_mut() else {
+        return;
+    };
+    if map.contains_key(key) {
+        return;
+    }
+    let old = std::mem::take(map);
+    let mut inserted = false;
+    for (k, v) in old {
+        let is_after = k == after;
+        map.insert(k, v);
+        if is_after {
+            map.insert(key.to_string(), value.clone());
+            inserted = true;
+        }
+    }
+    if !inserted {
+        map.insert(key.to_string(), value);
+    }
+}
+
+/// `rollouts/create` and `rollouts/update` in 2027-01: add `change_types` after `schedule`.
+fn rollout_payload_2027_01(payload: &mut Value) {
+    insert_after(payload, "schedule", "change_types", json!([]));
+}
+
+/// `rollouts/resource_change_*` in 2027-01: add `change_type` (the GID type of `change_id`)
+/// right after `change_id`.
+fn rollout_change_payload_2027_01(payload: &mut Value) {
+    let change_type = payload
+        .get("change_id")
+        .and_then(Value::as_str)
+        .and_then(|gid| gid.strip_prefix("gid://shopify/"))
+        .and_then(|rest| rest.split('/').next())
+        .filter(|kind| !kind.is_empty())
+        .map_or(Value::Null, |kind| json!(kind));
+    insert_after(payload, "change_id", "change_type", change_type);
+}
+
+/// `shop/update` in 2027-01: add `market_driven_shipping` at the end.
+fn shop_update_payload_2027_01(payload: &mut Value) {
+    if let Some(map) = payload.as_object_mut()
+        && !map.contains_key("market_driven_shipping")
+    {
+        map.insert("market_driven_shipping".into(), json!(false));
+    }
 }
 
 /// One difference between a version's view and the records.
@@ -358,5 +436,39 @@ mod tests {
         assert_eq!(read(&Record::new()), None);
         assert!(field(V2027_01, "MetaobjectAccess", "storefront").is_none());
         assert!(arguments(V2027_01, "Mutation", "metaobjectDefinitionCreate").is_none());
+    }
+
+    #[test]
+    fn the_payload_adapters_of_2027_01_insert_new_fields_in_order() {
+        let change = json!({
+            "admin_graphql_api_id": "gid://shopify/Rollout/1",
+            "treatment_id": "gid://shopify/RolloutTreatment/2",
+            "change_id": "gid://shopify/RolloutThemePublishChange/abc",
+            "resource_id": "gid://shopify/OnlineStoreTheme/3",
+            "occurred_at": "2026-09-21T16:00:00.000000Z",
+        });
+        let adapted = super::payload(V2027_01, "rollouts/resource_change_added", &change);
+        let keys: Vec<&str> = adapted
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "admin_graphql_api_id",
+                "treatment_id",
+                "change_id",
+                "change_type",
+                "resource_id",
+                "occurred_at",
+            ]
+        );
+        assert_eq!(adapted["change_type"], json!("RolloutThemePublishChange"));
+
+        let shop = json!({"id": 1, "transactional_sms_disabled": false});
+        let adapted_shop = super::payload(V2027_01, "shop/update", &shop);
+        assert_eq!(adapted_shop["market_driven_shipping"], json!(false));
     }
 }

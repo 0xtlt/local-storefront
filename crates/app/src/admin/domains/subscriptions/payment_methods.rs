@@ -324,8 +324,10 @@ pub fn create_method(
     record.insert("revokedAt".into(), Value::Null);
     record.insert("revokedReason".into(), Value::Null);
     record.insert("mandates".into(), json!([]));
+    let created = state.timestamp();
+    record.insert("createdAt".into(), json!(created));
     record.insert("lsfOutcome".into(), json!(outcome));
-    record.insert("lsfCreatedAt".into(), json!(state.timestamp()));
+    record.insert("lsfCreatedAt".into(), json!(created));
     state.insert_as(id.clone(), record);
     state.emit("customer_payment_methods/create", &id);
     id

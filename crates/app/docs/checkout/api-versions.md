@@ -12,7 +12,7 @@ The 2027-01 release candidate is 2026-10 for Functions until Shopify changes it.
 
 How this was established (all three agree):
 
-1. **Schemas.** The npm package `@shopify/dev-mcp@1.17.0` (ISC, Shopify, last modified 2026-10-16) ships the
+1. **Schemas.** The npm package `@shopify/dev-mcp@1.19.3` (ISC, Shopify) ships the
    introspection of each Function API per release. For the 8 Function APIs the pipeline runs, the
    `2026-10` and `2027-01` files are byte-identical.
 2. **Documentation.** `https://shopify.dev/docs/api/functions/{2026-10,2027-01}/<api>.md` (the
@@ -105,7 +105,7 @@ and the three legacy discount APIs have no `fetch` target.
   schema of an API from release `<since>` on, until a newer file of the same API. A release gets a
   file only when its schema differs from the release before; the first line of a file lists the
   releases that use it. Today every file is in `2026-10/` and serves 2026-10 and 2027-01. From
-  the `@shopify/dev-mcp@1.17.0` tarball pinned by SHA-256, by `tools/checkout/function_schemas.mjs`
+  the `@shopify/dev-mcp@1.19.3` tarball pinned by SHA-256, by `tools/checkout/function_schemas.mjs`
   (`mise run checkout:schemas`), which compares the SDL of consecutive releases without the
   header. `tools/checkout/build_functions.sh` copies to a Function the file of the newest release
   at or before its `api_version`. Differences from Shopify's own `schema.graphql` files: no

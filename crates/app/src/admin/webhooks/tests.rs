@@ -753,6 +753,7 @@ fn scopes_update_reports_the_scopes_before_and_after() {
         backend.received()[0].json(),
         json!({
             "id": 3,
+            "admin_graphql_api_id": "gid://shopify/AppInstallation/3",
             "shop_id": "gid://shopify/Shop/9",
             "previous": ["read_products"],
             "current": ["read_products", "write_orders"],

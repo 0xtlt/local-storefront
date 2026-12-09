@@ -1,5 +1,5 @@
 {
- "source": "@shopify/dev-mcp@1.17.0, package/dist/data/admin_2026-10.json.gz (sha256 f651c221109dbc55601ab7a85353f3b82fec8ec9bbf9f260440139e28c7e8a7a)",
+ "source": "@shopify/dev-mcp@1.19.3, package/dist/data/admin_2026-10.json.gz (sha256 018f463e0f3bef18781dc9225bd38232de223d64360e83e8f2110e03b89d1f46)",
  "query": "QueryRoot",
  "mutation": "Mutation",
  "types": {
@@ -702,8 +702,8 @@
   "SegmentFilter": "`read_customers` access scope.",
   "SegmentFloatFilter": "`read_customers` access scope.",
   "SegmentIntegerFilter": "`read_customers` access scope.",
-  "SegmentMembership": "`read_customers` access scope.",
-  "SegmentMembershipResponse": "`read_customers` access scope.",
+  "SegmentMembership": "`read_customers` access scope. Also: The user must not have restricted access.",
+  "SegmentMembershipResponse": "`read_customers` access scope. Also: The user must not have restricted access.",
   "SegmentMigration": "`read_customers` access scope.",
   "SegmentStatistics": "`read_customers` access scope.",
   "SegmentStringFilter": "`read_customers` access scope.",
@@ -738,6 +738,14 @@
   "ShippingRefund": "`read_orders` access scope or `read_marketplace_orders` access scope.",
   "ShopLocale": "`read_locales` access scope or `read_markets_home` access scope.",
   "ShopPayInstallmentsPaymentDetails": "`read_orders` access scope or `read_buyer_membership_orders` access scope.",
+  "ShopPayPaymentRequest": "The app must be approved by Shopify to use the Shop Pay Commerce Component.",
+  "ShopPayPaymentRequestContactField": "The app must be approved by Shopify to use the Shop Pay Commerce Component.",
+  "ShopPayPaymentRequestDiscount": "The app must be approved by Shopify to use the Shop Pay Commerce Component.",
+  "ShopPayPaymentRequestImage": "The app must be approved by Shopify to use the Shop Pay Commerce Component.",
+  "ShopPayPaymentRequestLineItem": "The app must be approved by Shopify to use the Shop Pay Commerce Component.",
+  "ShopPayPaymentRequestReceiptProcessingStatus": "The app must be approved by Shopify to use the Shop Pay Commerce Component.",
+  "ShopPayPaymentRequestShippingLine": "The app must be approved by Shopify to use the Shop Pay Commerce Component.",
+  "ShopPayPaymentRequestTotalShippingPrice": "The app must be approved by Shopify to use the Shop Pay Commerce Component.",
   "ShopPolicy": "`read_legal_policies` access scope.",
   "ShopifyPaymentsAccount": "the `read_shopify_payments` or the `read_shopify_payments_accounts` access scope.",
   "ShopifyPaymentsAddressBasic": "`read_shopify_payments_legal_entities` access scope or `read_financial_kyc_information` access scope. Also: The app must have the Shopify Payments Legal Entities or Financial KYC          Information permission.",
@@ -922,6 +930,9 @@
   "FulfillmentHold": {
    "heldByApp": "`read_apps` access scope."
   },
+  "FulfillmentOrderLocationForMove": {
+   "createdAt": "`read_locations` access scope."
+  },
   "InventoryItem": {
    "duplicateSkuCount": "`read_inventory` access scope.",
    "inventoryHistoryUrl": "`read_inventory` access scope.",
@@ -975,8 +986,8 @@
    "blogCreate": "Any of `write_content`, `write_online_store_pages` access scopes.",
    "blogDelete": "Any of `write_content`, `write_online_store_pages` access scopes.",
    "blogUpdate": "Any of `write_content`, `write_online_store_pages` access scopes.",
-   "bulkOperationRunMutation": "Only accessible by supported access tokens: https://shopify.dev/docs/api/usage/bulk-operations/queries#access-token-considerations.",
-   "bulkOperationRunQuery": "Only accessible by supported access tokens: https://shopify.dev/docs/api/usage/bulk-operations/queries#access-token-considerations.",
+   "bulkOperationRunMutation": "see https://shopify.dev/docs/apps/build/apis/graphql-admin/bulk-operations/imports#enabling-access-to-bulk-operations.",
+   "bulkOperationRunQuery": "see https://shopify.dev/docs/apps/build/apis/graphql-admin/bulk-operations/queries#enabling-access-to-bulk-operations.",
    "bulkProductResourceFeedbackCreate": "`write_resource_feedbacks` access scope. Also: App must be configured to use the Storefront API or as a Sales Channel.",
    "carrierServiceCreate": "`write_shipping` access scope.",
    "carrierServiceDelete": "`write_shipping` access scope.",
@@ -1053,7 +1064,7 @@
    "customerCreate": "`write_customers` access scope.",
    "customerDelete": "`write_customers` access scope.",
    "customerEmailMarketingConsentUpdate": "`write_customers` access scope.",
-   "customerGenerateAccountActivationUrl": "`write_customers` access scope.",
+   "customerGenerateAccountActivationUrl": "`write_customers` access scope. Also: The user must have permission to create and edit customers.",
    "customerMerge": "`write_customer_merge` access scope.",
    "customerPaymentMethodCreditCardCreate": "`write_customers` access scope. Also: Requires `write_customer_payment_methods` scope.",
    "customerPaymentMethodCreditCardUpdate": "`write_customers` access scope. Also: Requires `write_customer_payment_methods` scope.",
@@ -1623,6 +1634,9 @@
    "validation": "`read_validations` access scope.",
    "validations": "`read_validations` access scope.",
    "webPresences": "`read_markets` for queries and both `read_markets` as well as `write_markets` for mutations."
+  },
+  "SegmentStatistics": {
+   "attributeStatistics": "`read_customers` access scope. Also: The user must not have restricted access."
   },
   "Shop": {
    "analyticsAnnotations": "Requires `read_analytics_annotations` access scope.",

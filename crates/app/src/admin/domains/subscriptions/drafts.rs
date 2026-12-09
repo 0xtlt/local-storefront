@@ -517,8 +517,10 @@ fn discount_add(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<V
     }
     let state = mutation.state_mut();
     let discount_id = model::uuid_gid(state, "SubscriptionManualDiscount");
+    let created_at = state.timestamp();
     let discount = manual_discount(
         discount_id.clone(),
+        &created_at,
         text(&input, "title"),
         "LINE_ITEM",
         value.unwrap_or(Value::Null),
@@ -719,8 +721,10 @@ fn free_shipping_add(
     }
     let state = mutation.state_mut();
     let discount_id = model::uuid_gid(state, "SubscriptionManualDiscount");
+    let created_at = state.timestamp();
     let discount = manual_discount(
         discount_id.clone(),
+        &created_at,
         text(&input, "title"),
         "SHIPPING_LINE",
         json!({"__typename": "SubscriptionDiscountPercentageValue", "percentage": 100}),
@@ -768,7 +772,13 @@ fn code_discount(state: &ShopState, code: &str) -> Result<(Record, Option<&'stat
 
 /// The manual discount a code discount gives a contract: its value (a percentage, an amount, or
 /// free shipping), on all the lines.
-fn code_as_manual(discount: &Record, id: &str, code: &str, currency: &str) -> Value {
+fn code_as_manual(
+    discount: &Record,
+    id: &str,
+    created_at: &str,
+    code: &str,
+    currency: &str,
+) -> Value {
     let shipping = text(discount, "__typename").is_some_and(|kind| kind.contains("FreeShipping"));
     let gets = discount
         .pointer("/customerGets/value")
@@ -790,6 +800,7 @@ fn code_as_manual(discount: &Record, id: &str, code: &str, currency: &str) -> Va
     let title = text(discount, "title").unwrap_or(code);
     manual_discount(
         id.to_string(),
+        created_at,
         Some(title),
         if shipping {
             "SHIPPING_LINE"
@@ -806,9 +817,13 @@ fn code_as_manual(discount: &Record, id: &str, code: &str, currency: &str) -> Va
 /// A `SubscriptionAppliedCodeDiscount` of a code, with the manual discount it becomes on commit.
 pub fn applied_code(state: &mut ShopState, code: &str, currency: &str) -> Value {
     let id = model::uuid_gid(state, "SubscriptionAppliedCodeDiscount");
+    let created_at = state.timestamp();
     let (reason, manual) = match code_discount(state, code) {
         Err(()) => (Some("NOT_FOUND"), Value::Null),
-        Ok((discount, reason)) => (reason, code_as_manual(&discount, &id, code, currency)),
+        Ok((discount, reason)) => (
+            reason,
+            code_as_manual(&discount, &id, &created_at, code, currency),
+        ),
     };
     json!({
         "__typename": "SubscriptionAppliedCodeDiscount",
@@ -946,8 +961,10 @@ fn atomic_create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<
                         continue;
                     };
                     let id = model::uuid_gid(state, "SubscriptionManualDiscount");
+                    let created_at = state.timestamp();
                     all_discounts.push(manual_discount(
                         id,
+                        &created_at,
                         text(&discount, "title"),
                         "LINE_ITEM",
                         value,

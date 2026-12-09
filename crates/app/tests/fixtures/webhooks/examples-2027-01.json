@@ -3,6 +3,7 @@
   "examples": {
     "app/scopes_update": {
       "id": 1,
+      "admin_graphql_api_id": "gid://shopify/AppInstallation/1",
       "shop_id": "gid://shopify/Shop/548380009",
       "previous": [
         "read_products"
@@ -1520,6 +1521,7 @@
       "shop_domain": "{shop}.myshopify.com",
       "customer": {
         "id": 191167,
+        "admin_graphql_api_id": "gid://shopify/Customer/191167",
         "email": "john@example.com",
         "phone": "555-625-1199"
       },
@@ -1641,6 +1643,7 @@
       "shop_domain": "{shop}.myshopify.com",
       "customer": {
         "id": 191167,
+        "admin_graphql_api_id": "gid://shopify/Customer/191167",
         "email": "john@example.com",
         "phone": "555-625-1199"
       },
@@ -1757,6 +1760,7 @@
     },
     "disputes/create": {
       "id": 285332461850802063,
+      "admin_graphql_api_id": "gid://shopify/ShopifyPaymentsDispute/285332461850802063",
       "order_id": 820982911946154508,
       "type": "chargeback",
       "amount": "11.50",
@@ -1771,6 +1775,7 @@
     },
     "disputes/update": {
       "id": 285332461850802063,
+      "admin_graphql_api_id": "gid://shopify/ShopifyPaymentsDispute/285332461850802063",
       "order_id": 820982911946154508,
       "type": "chargeback",
       "amount": "11.50",
@@ -1785,6 +1790,7 @@
     },
     "domains/create": {
       "id": 690933842,
+      "admin_graphql_api_id": "gid://shopify/Domain/690933842",
       "host": "jsmith.myshopify.com",
       "ssl_enabled": true,
       "localization": {
@@ -1795,6 +1801,7 @@
     },
     "domains/destroy": {
       "id": 690933842,
+      "admin_graphql_api_id": "gid://shopify/Domain/690933842",
       "host": "jsmith.myshopify.com",
       "ssl_enabled": true,
       "localization": {
@@ -1805,6 +1812,7 @@
     },
     "domains/update": {
       "id": 690933842,
+      "admin_graphql_api_id": "gid://shopify/Domain/690933842",
       "host": "jsmith.myshopify.com",
       "ssl_enabled": true,
       "localization": {
@@ -8594,7 +8602,9 @@
       "product_id": 788032119674292922
     },
     "product_publications/delete": {
-      "id": null
+      "id": null,
+      "product_id": 788032119674292922,
+      "publication_id": 123456
     },
     "product_publications/update": {
       "id": null,
@@ -9518,6 +9528,9 @@
         "activate_at": "2026-09-15T12:00:00.000Z",
         "conclude_at": null
       },
+      "change_types": [
+        "RolloutThemePublishChange"
+      ],
       "started_at": "2026-09-15T12:00:00.000Z",
       "concluded_at": null,
       "archived_at": null,
@@ -9532,6 +9545,7 @@
       "admin_graphql_api_id": "gid://shopify/Rollout/123",
       "treatment_id": "gid://shopify/RolloutTreatment/456",
       "change_id": "gid://shopify/RolloutThemePublishChange/c265076973b138de5ca1d63e4d08860deb31a8903b277cc8575a2035048ccb03",
+      "change_type": "RolloutThemePublishChange",
       "resource_id": "gid://shopify/OnlineStoreTheme/401",
       "occurred_at": "2026-09-21T16:00:00.000000Z"
     },
@@ -9539,6 +9553,7 @@
       "admin_graphql_api_id": "gid://shopify/Rollout/123",
       "treatment_id": "gid://shopify/RolloutTreatment/456",
       "change_id": "gid://shopify/RolloutThemePublishChange/c265076973b138de5ca1d63e4d08860deb31a8903b277cc8575a2035048ccb03",
+      "change_type": "RolloutThemePublishChange",
       "resource_id": "gid://shopify/OnlineStoreTheme/401",
       "occurred_at": "2026-09-21T16:00:00.000000Z"
     },
@@ -9546,6 +9561,7 @@
       "admin_graphql_api_id": "gid://shopify/Rollout/123",
       "treatment_id": "gid://shopify/RolloutTreatment/456",
       "change_id": "gid://shopify/RolloutThemePublishChange/c265076973b138de5ca1d63e4d08860deb31a8903b277cc8575a2035048ccb03",
+      "change_type": "RolloutThemePublishChange",
       "resource_id": "gid://shopify/OnlineStoreTheme/402",
       "occurred_at": "2026-09-21T16:00:00.000000Z"
     },
@@ -9559,6 +9575,9 @@
         "activate_at": "2026-09-15T12:00:00.000Z",
         "conclude_at": null
       },
+      "change_types": [
+        "RolloutThemePublishChange"
+      ],
       "started_at": "2026-09-15T12:00:00.000Z",
       "concluded_at": null,
       "archived_at": null,
@@ -9912,7 +9931,8 @@
       ],
       "marketing_sms_consent_enabled_at_checkout": false,
       "marketing_email_consent_enabled_at_checkout": true,
-      "transactional_sms_disabled": false
+      "transactional_sms_disabled": false,
+      "market_driven_shipping": false
     },
     "subscription_billing_attempts/challenged": {
       "id": 1,

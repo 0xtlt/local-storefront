@@ -1,5 +1,5 @@
 {
- "source": "@shopify/dev-mcp@1.17.0 dist/data/admin_2027-01.json.gz, by tools/admin/admin_schema.mjs",
+ "source": "@shopify/dev-mcp@1.19.3 dist/data/admin_2027-01.json.gz, by tools/admin/admin_schema.mjs",
  "queryType": {
   "name": "QueryRoot",
   "kind": "OBJECT"
@@ -204,7 +204,7 @@
       },
       {
        "name": "query",
-       "description": "A filter made up of terms, connectives, modifiers, and comparators.\n| name | type | description | acceptable_values | default_value | example_use |\n| ---- | ---- | ---- | ---- | ---- | ---- |\n| default | string | Filter by a case-insensitive search of multiple fields in a document. | | | - `query=Bob Norman`<br/> - `query=title:green hoodie` |\n| collection_type | string | | - `custom`<br/> - `smart` |\n| handle | string |\n| id | id | Filter by `id` range. | | | - `id:1234`<br/> - `id:>=1234`<br/> - `id:<=1234` |\n| product_id | id | Filter by collections containing a product by its ID. | | product_publication_status | string | Filter by channel approval process status of the resource on a channel, such as the online store. The value is a composite of the [channel `app` ID](https://shopify.dev/api/admin-graphql/latest/objects/Channel#field-Channel.fields.app) (`Channel.app.id`) and one of the valid values. For simple visibility checks, use [published_status](https://shopify.dev/api/admin-graphql/latest/queries/products#argument-query-filter-published_status) instead. | - `* {channel_app_id}-approved`<br/> - `* {channel_app_id}-rejected`<br/> - `* {channel_app_id}-needs_action`<br/> - `* {channel_app_id}-awaiting_review`<br/> - `* {channel_app_id}-published`<br/> - `* {channel_app_id}-demoted`<br/> - `* {channel_app_id}-scheduled`<br/> - `* {channel_app_id}-provisionally_published` | | - `product_publication_status:189769876-approved` |\n| publishable_status | string | **Deprecated:** This parameter is deprecated as of 2025-12 and will be removed in a future API version. Use [published_status](https://shopify.dev/api/admin-graphql/latest/queries/products#argument-query-filter-published_status) for visibility checks. Filter by the publishable status of the resource on a channel. The value is a composite of the [channel `app` ID](https://shopify.dev/api/admin-graphql/latest/objects/Channel#field-Channel.fields.app) (`Channel.app.id`) and one of the valid status values. | - `* {channel_app_id}-unset`<br/> - `* {channel_app_id}-pending`<br/> - `* {channel_app_id}-approved`<br/> - `* {channel_app_id}-not_approved` | | - `publishable_status:580111-unset`<br/> - `publishable_status:580111-pending` |\n| published_at | time | Filter by the date and time when the collection was published to the Online Store. |\n| published_status | string | Filter resources by their visibility and publication state on a channel. Online store channel filtering: - `online_store_channel`: Returns all resources in the online store channel, regardless of publication status. - `published`/`visible`: Returns resources that are published to the online store. - `unpublished`: Returns resources that are not published to the online store. Channel-specific filtering using a channel ID, channel handle, [channel `app` ID](https://shopify.dev/api/admin-graphql/latest/objects/Channel#field-Channel.fields.app) (`Channel.app.id`), or app handle with suffixes: - `{id_or_handle}-published`: Returns resources published to the specified channel. - `{id_or_handle}-visible`: Same as `{id_or_handle}-published` (kept for backwards compatibility). - `{id_or_handle}-intended`: Returns resources added to the channel but not yet published. - `{id_or_handle}-hidden`: Returns resources not added to the channel or not published. The `online_store_channel` value applies only to the online store; other channels use the suffix format above. For example, the Point of Sale channel has the app handle `pos` and the `Channel.app.id` `129785`, so `pos-published` and `129785-published` both return resources published to Point of Sale. Other: - `unavailable`: Returns resources not published to any channel. | - `online_store_channel`<br/> - `published`<br/> - `visible`<br/> - `unpublished`<br/> - `* {channel_id_or_handle}-published`<br/> - `* {channel_id_or_handle}-visible`<br/> - `* {channel_id_or_handle}-intended`<br/> - `* {channel_id_or_handle}-hidden`<br/> - `* {channel_app_id_or_handle}-published`<br/> - `* {channel_app_id_or_handle}-visible`<br/> - `* {channel_app_id_or_handle}-intended`<br/> - `* {channel_app_id_or_handle}-hidden`<br/> - `unavailable` | | - `published_status:online_store_channel`<br/> - `published_status:published`<br/> - `published_status:580111-published`<br/> - `published_status:580111-hidden`<br/> - `published_status:pos-published`<br/> - `published_status:129785-published`<br/> - `published_status:my-channel-handle-published`<br/> - `published_status:unavailable` |\n| title | string |\n| updated_at | time |\nYou can apply one or more filters to a query. Learn more about [Shopify API\nsearch syntax](https://shopify.dev/api/usage/search-syntax).",
+       "description": "A filter made up of terms, connectives, modifiers, and comparators.\n| name | type | description | acceptable_values | default_value | example_use |\n| ---- | ---- | ---- | ---- | ---- | ---- |\n| default | string | Filter by a case-insensitive search of multiple fields in a document. | | | - `query=Bob Norman`<br/> - `query=title:green hoodie` |\n| collection_type | string | | - `custom`<br/> - `smart` |\n| created_at | time | Filter by creation date and time. | | | - `created_at:>'2020-10-21T23:39:20Z'`<br/> - `created_at:<now`<br/> - `created_at:<='2024'` |\n| handle | string |\n| id | id | Filter by `id` range. | | | - `id:1234`<br/> - `id:>=1234`<br/> - `id:<=1234` |\n| product_id | id | Filter by collections containing a product by its ID. | | product_publication_status | string | Filter by channel approval process status of the resource on a channel, such as the online store. The value is a composite of the [channel `app` ID](https://shopify.dev/api/admin-graphql/latest/objects/Channel#field-Channel.fields.app) (`Channel.app.id`) and one of the valid values. For simple visibility checks, use [published_status](https://shopify.dev/api/admin-graphql/latest/queries/products#argument-query-filter-published_status) instead. | - `* {channel_app_id}-approved`<br/> - `* {channel_app_id}-rejected`<br/> - `* {channel_app_id}-needs_action`<br/> - `* {channel_app_id}-awaiting_review`<br/> - `* {channel_app_id}-published`<br/> - `* {channel_app_id}-demoted`<br/> - `* {channel_app_id}-scheduled`<br/> - `* {channel_app_id}-provisionally_published` | | - `product_publication_status:189769876-approved` |\n| publishable_status | string | **Deprecated:** This parameter is deprecated as of 2025-12 and will be removed in a future API version. Use [published_status](https://shopify.dev/api/admin-graphql/latest/queries/products#argument-query-filter-published_status) for visibility checks. Filter by the publishable status of the resource on a channel. The value is a composite of the [channel `app` ID](https://shopify.dev/api/admin-graphql/latest/objects/Channel#field-Channel.fields.app) (`Channel.app.id`) and one of the valid status values. | - `* {channel_app_id}-unset`<br/> - `* {channel_app_id}-pending`<br/> - `* {channel_app_id}-approved`<br/> - `* {channel_app_id}-not_approved` | | - `publishable_status:580111-unset`<br/> - `publishable_status:580111-pending` |\n| published_at | time | Filter by the date and time when the collection was published to the Online Store. |\n| published_status | string | Filter resources by their visibility and publication state on a channel. Online store channel filtering: - `online_store_channel`: Returns all resources in the online store channel, regardless of publication status. - `published`/`visible`: Returns resources that are published to the online store. - `unpublished`: Returns resources that are not published to the online store. Channel-specific filtering using a channel ID, channel handle, [channel `app` ID](https://shopify.dev/api/admin-graphql/latest/objects/Channel#field-Channel.fields.app) (`Channel.app.id`), or app handle with suffixes: - `{id_or_handle}-published`: Returns resources published to the specified channel. - `{id_or_handle}-visible`: Same as `{id_or_handle}-published` (kept for backwards compatibility). - `{id_or_handle}-intended`: Returns resources added to the channel but not yet published. - `{id_or_handle}-hidden`: Returns resources not added to the channel or not published. The `online_store_channel` value applies only to the online store; other channels use the suffix format above. For example, the Point of Sale channel has the app handle `pos` and the `Channel.app.id` `129785`, so `pos-published` and `129785-published` both return resources published to Point of Sale. Other: - `unavailable`: Returns resources not published to any channel. | - `online_store_channel`<br/> - `published`<br/> - `visible`<br/> - `unpublished`<br/> - `* {channel_id_or_handle}-published`<br/> - `* {channel_id_or_handle}-visible`<br/> - `* {channel_id_or_handle}-intended`<br/> - `* {channel_id_or_handle}-hidden`<br/> - `* {channel_app_id_or_handle}-published`<br/> - `* {channel_app_id_or_handle}-visible`<br/> - `* {channel_app_id_or_handle}-intended`<br/> - `* {channel_app_id_or_handle}-hidden`<br/> - `unavailable` | | - `published_status:online_store_channel`<br/> - `published_status:published`<br/> - `published_status:580111-published`<br/> - `published_status:580111-hidden`<br/> - `published_status:pos-published`<br/> - `published_status:129785-published`<br/> - `published_status:my-channel-handle-published`<br/> - `published_status:unavailable` |\n| title | string |\n| updated_at | time |\nYou can apply one or more filters to a query. Learn more about [Shopify API\nsearch syntax](https://shopify.dev/api/usage/search-syntax).",
        "type": {
         "kind": "SCALAR",
         "name": "String",
@@ -479,7 +479,7 @@
       },
       {
        "name": "query",
-       "description": "A filter made up of terms, connectives, modifiers, and comparators.\n| name | type | description | acceptable_values | default_value | example_use |\n| ---- | ---- | ---- | ---- | ---- | ---- |\n| action | string | The action that occured. | | | - `action:create` |\n| comments | boolean | Whether or not to include [comment-events](https://shopify.dev/api/admin-graphql/latest/objects/CommentEvent) in your search, passing `false` will exclude comment-events, any other value will include comment-events. | | | - `false`<br/> - `true` |\n| created_at | time | Filter by the date and time when the event occurred. Event data is retained for 1 year. | | | - `created_at:>2025-10-21`<br/> - `created_at:<now` |\n| id | id | Filter by `id` range. | | | - `id:1234`<br/> - `id:>=1234`<br/> - `id:<=1234` |\n| subject_type | string | The resource type affected by this event. See [EventSubjectType](https://shopify.dev/api/admin-graphql/latest/enums/EventSubjectType) for possible values. | | | - `PRODUCT_VARIANT`<br/> - `PRODUCT`<br/> - `COLLECTION` |\nYou can apply one or more filters to a query. Learn more about [Shopify API\nsearch syntax](https://shopify.dev/api/usage/search-syntax).",
+       "description": "A filter made up of terms, connectives, modifiers, and comparators.\n| name | type | description | acceptable_values | default_value | example_use |\n| ---- | ---- | ---- | ---- | ---- | ---- |\n| action | string | The action that occurred. | | | - `action:create` |\n| comments | boolean | Whether or not to include [comment-events](https://shopify.dev/api/admin-graphql/latest/objects/CommentEvent) in your search, passing `false` will exclude comment-events, any other value will include comment-events. | | | - `false`<br/> - `true` |\n| created_at | time | Filter by the date and time when the event occurred. Event data is retained for 1 year. | | | - `created_at:>2025-10-21`<br/> - `created_at:<now` |\n| id | id | Filter by `id` range. | | | - `id:1234`<br/> - `id:>=1234`<br/> - `id:<=1234` |\n| subject_type | string | The resource type affected by this event. See [EventSubjectType](https://shopify.dev/api/admin-graphql/latest/enums/EventSubjectType) for possible values. | | | - `PRODUCT_VARIANT`<br/> - `PRODUCT`<br/> - `COLLECTION` |\nYou can apply one or more filters to a query. Learn more about [Shopify API\nsearch syntax](https://shopify.dev/api/usage/search-syntax).",
        "type": {
         "kind": "SCALAR",
         "name": "String",
@@ -922,7 +922,7 @@
       },
       {
        "name": "query",
-       "description": "A filter made up of terms, connectives, modifiers, and comparators.\n| name | type | description | acceptable_values | default_value | example_use |\n| ---- | ---- | ---- | ---- | ---- | ---- |\n| id | id | Filter by `id` range. | | | - `id:1234`<br/> - `id:>=1234`<br/> - `id:<=1234` |\n| media_type | string | | - `IMAGE`<br/> - `VIDEO`<br/> - `MODEL_3D`<br/> - `EXTERNAL_VIDEO` |\nYou can apply one or more filters to a query. Learn more about [Shopify API\nsearch syntax](https://shopify.dev/api/usage/search-syntax).",
+       "description": "A filter made up of terms, connectives, modifiers, and comparators.\n| name | type | description | acceptable_values | default_value | example_use |\n| ---- | ---- | ---- | ---- | ---- | ---- |\n| created_at | time | Filter by creation date and time. | | | - `created_at:>'2020-10-21T23:39:20Z'`<br/> - `created_at:<now`<br/> - `created_at:<='2024'` |\n| id | id | Filter by `id` range. | | | - `id:1234`<br/> - `id:>=1234`<br/> - `id:<=1234` |\n| media_type | string | | - `IMAGE`<br/> - `VIDEO`<br/> - `MODEL_3D`<br/> - `EXTERNAL_VIDEO` |\nYou can apply one or more filters to a query. Learn more about [Shopify API\nsearch syntax](https://shopify.dev/api/usage/search-syntax).",
        "type": {
         "kind": "SCALAR",
         "name": "String",
@@ -1189,7 +1189,7 @@
       },
       {
        "name": "keys",
-       "description": "List of keys of metafields in the format `namespace.key`, will be returned in the same format.",
+       "description": "A list of metafields to retrieve, in the format `namespace.key`. If the\nnamespace is omitted, then the app-reserved namespace is used. Each returned\nmetafield's `key` field uses the same format as its entry in this list:\n`custom.material` returns `custom.material`, and `material` returns\n`material`. App-reserved namespaces are returned in resolved form, such as\n`app--12345--foo.material` for `$app:foo.material`. Metafields are returned\nin the order of this list, and keys that don't match a metafield are left\nout. Can't be used with the `namespace` argument.",
        "type": {
         "kind": "LIST",
         "name": null,
@@ -3234,6 +3234,56 @@
     },
     {
      "kind": "OBJECT",
+     "name": "Batch",
+     "ofType": null
+    },
+    {
+     "kind": "OBJECT",
+     "name": "BatchStep",
+     "ofType": null
+    },
+    {
+     "kind": "OBJECT",
+     "name": "BatchStepAction",
+     "ofType": null
+    },
+    {
+     "kind": "OBJECT",
+     "name": "BatchStepActionItem",
+     "ofType": null
+    },
+    {
+     "kind": "OBJECT",
+     "name": "BatchStepDocument",
+     "ofType": null
+    },
+    {
+     "kind": "OBJECT",
+     "name": "BatchStepResource",
+     "ofType": null
+    },
+    {
+     "kind": "OBJECT",
+     "name": "BatchWorkflow",
+     "ofType": null
+    },
+    {
+     "kind": "OBJECT",
+     "name": "BatchWorkflowConfiguration",
+     "ofType": null
+    },
+    {
+     "kind": "OBJECT",
+     "name": "BatchWorkflowStep",
+     "ofType": null
+    },
+    {
+     "kind": "OBJECT",
+     "name": "BatchWorkflowStepAction",
+     "ofType": null
+    },
+    {
+     "kind": "OBJECT",
      "name": "Blog",
      "ofType": null
     },
@@ -3500,6 +3550,11 @@
     {
      "kind": "OBJECT",
      "name": "DeliveryZone",
+     "ofType": null
+    },
+    {
+     "kind": "OBJECT",
+     "name": "Directory",
      "ofType": null
     },
     {
@@ -4344,7 +4399,7 @@
       },
       {
        "name": "keys",
-       "description": "List of keys of metafields in the format `namespace.key`, will be returned in the same format.",
+       "description": "A list of metafields to retrieve, in the format `namespace.key`. If the\nnamespace is omitted, then the app-reserved namespace is used. Each returned\nmetafield's `key` field uses the same format as its entry in this list:\n`custom.material` returns `custom.material`, and `material` returns\n`material`. App-reserved namespaces are returned in resolved form, such as\n`app--12345--foo.material` for `$app:foo.material`. Metafields are returned\nin the order of this list, and keys that don't match a metafield are left\nout. Can't be used with the `namespace` argument.",
        "type": {
         "kind": "LIST",
         "name": null,
@@ -4628,6 +4683,11 @@
     },
     {
      "kind": "OBJECT",
+     "name": "Blog",
+     "ofType": null
+    },
+    {
+     "kind": "OBJECT",
      "name": "Collection",
      "ofType": null
     },
@@ -4639,6 +4699,11 @@
     {
      "kind": "OBJECT",
      "name": "Customer",
+     "ofType": null
+    },
+    {
+     "kind": "OBJECT",
+     "name": "ExternalVideo",
      "ofType": null
     },
     {

@@ -475,6 +475,15 @@ pub(super) fn resource_publication(record: &Map<String, Value>, resource: &str) 
     payload
 }
 
+/// `product_publications/delete`: a deleted product `ResourcePublication`.
+pub(super) fn product_publication_deleted(record: &Map<String, Value>) -> Value {
+    json!({
+        "id": null,
+        "product_id": ref_id(field(record, "publishable")),
+        "publication_id": ref_id(field(record, "publication")),
+    })
+}
+
 /// `selling_plan_groups/create`, `selling_plan_groups/update`: a `SellingPlanGroup` with its
 /// plans. The example lists `products` and `product_variants` empty: lsf writes each as its id
 /// and GID *(lsf's guess of their shape)*, and a plan's policies with REST's lowercase enums.

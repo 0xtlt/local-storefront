@@ -1,4 +1,4 @@
-# Shopify GraphQL Partner API 2026-10, from the introspection of @shopify/dev-mcp@1.17.0, package/dist/data/partner_2026-10.json.gz (sha256 f651c221109dbc55601ab7a85353f3b82fec8ec9bbf9f260440139e28c7e8a7a), by tools/admin/partner_schema.mjs: do not edit.
+# Shopify GraphQL Partner API 2026-10, from the introspection of @shopify/dev-mcp@1.19.3, package/dist/data/partner_2026-10.json.gz (sha256 018f463e0f3bef18781dc9225bd38232de223d64360e83e8f2110e03b89d1f46), by tools/admin/partner_schema.mjs: do not edit.
 
 schema {
   query: QueryRoot
@@ -1334,7 +1334,7 @@ enum Currency {
   """
   IDR
   """
-  Israeli new sheqel.
+  Israeli new shekel.
   """
   ILS
   """

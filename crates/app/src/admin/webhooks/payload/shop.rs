@@ -157,6 +157,7 @@ pub(super) fn scopes_update(record: &Map<String, Value>, lookup: &dyn Lookup) ->
     let shop = lookup.shop().unwrap_or_default();
     json!({
         "id": id(record),
+        "admin_graphql_api_id": text(record, "id"),
         "shop_id": text(&shop, "id"),
         "previous": handles(field(record, PREVIOUS_ACCESS_SCOPES)),
         "current": handles(field(record, "accessScopes")),
@@ -389,7 +390,12 @@ fn compliance_customer(record: &Map<String, Value>) -> (Value, Value) {
         .filter(|id| !id.is_null())
         .collect();
     (
-        json!({"id": id(record), "email": email(record), "phone": phone(record)}),
+        json!({
+            "id": id(record),
+            "admin_graphql_api_id": text(record, "id"),
+            "email": email(record),
+            "phone": phone(record),
+        }),
         Value::Array(orders),
     )
 }

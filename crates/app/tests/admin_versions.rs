@@ -142,7 +142,8 @@ fn a_field_or_a_mutation_of_one_version_is_refused_in_the_other_as_shopify_refus
 fn introspection_answers_the_schema_of_the_version() {
     let api = both();
     let fields = "{ measurement: __type(name: \"InventoryItemMeasurement\") { fields { name } }
-        box: __type(name: \"BoxDimensions\") { name }
+        dimensions: __type(name: \"InventoryItemPackedDimensions\") { name }
+        unit: __type(name: \"InventoryItemPackedDimensionsUnit\") { enumValues { name } }
         access: __type(name: \"MetaobjectAdminAccess\") { enumValues(includeDeprecated: true) { name } }
         root: __type(name: \"QueryRoot\") { fields(includeDeprecated: true) { name } } }";
     let names = |answer: &Value, key: &str, list: &str| -> Vec<String> {
@@ -160,8 +161,13 @@ fn introspection_answers_the_schema_of_the_version() {
         names(&new, "measurement", "fields"),
         ["id", "packedDimensions", "weight"]
     );
-    assert_eq!(old["data"]["box"], Value::Null);
-    assert_eq!(new["data"]["box"]["name"], json!("BoxDimensions"));
+    assert_eq!(old["data"]["dimensions"], Value::Null);
+    assert_eq!(
+        new["data"]["dimensions"]["name"],
+        json!("InventoryItemPackedDimensions")
+    );
+    assert_eq!(old["data"]["unit"], Value::Null);
+    assert_eq!(names(&new, "unit", "enumValues"), ["CENTIMETERS", "INCHES"]);
     assert_eq!(
         names(&old, "access", "enumValues"),
         [

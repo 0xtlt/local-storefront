@@ -1,4 +1,4 @@
-# Shopify GraphQL Admin API 2026-10, from the introspection of @shopify/dev-mcp@1.17.0, by tools/admin/admin_schema.mjs: do not edit.
+# Shopify GraphQL Admin API 2026-10, from the introspection of @shopify/dev-mcp@1.19.3, by tools/admin/admin_schema.mjs: do not edit.
 
 """
 A GraphQL Schema defines the capabilities of a GraphQL server. It exposes all available types and directives on the server, as well as the entry points for query, mutation, and subscription operations.

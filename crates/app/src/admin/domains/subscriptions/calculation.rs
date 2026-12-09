@@ -212,8 +212,10 @@ fn calculated_discount(
         .get("recurringCycleLimit")
         .and_then(Value::as_i64)
         .filter(|limit| *limit > 0);
+    let created_at = state.timestamp();
     Some(manual_discount(
         id,
+        &created_at,
         text(input, "title"),
         target,
         value,
