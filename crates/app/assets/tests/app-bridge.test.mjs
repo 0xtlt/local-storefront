@@ -853,7 +853,7 @@ test('appEvents.emit waits for admin handshake, validates, rate-limits, and post
 
   // Inside an admin frame: waits for welcome before resolving and posting.
   let now = 5000;
-  const frame = appFrame({ window: { Date: { now: () => now } } });
+  const frame = appFrame({ window: { performance: { now: () => now } } });
   let resolved = null;
   const first = frame.shopify.appEvents.emit('description_generated', { word_count: 120, placement: 'product_details' })
     .then((result) => (resolved = plain(result)));
@@ -872,14 +872,23 @@ test('appEvents.emit waits for admin handshake, validates, rate-limits, and post
   assert.equal(frame.debugs[0][1], 'description_generated');
 
   // Validation errors resolve { success: false, error } and do not consume tokens.
-  const invalid = plain(await frame.shopify.appEvents.emit('bad event', { nested: { a: 1 } }));
+  const invalid = plain(await frame.shopify.appEvents.emit('bad event', { nested: { a: 1 }, emoji: '😀'.repeat(129) }));
   assert.equal(invalid.success, false);
   assert.match(invalid.error, /alphanumeric ASCII/);
   assert.match(invalid.error, /string, finite number, or boolean/);
+  assert.match(invalid.error, /at most 128 characters/);
   assert.equal(frame.posts('appEvent').length, 1);
 
-  // Remaining 19 events of the 20-event burst succeed; 21st is rate-limited.
-  for (let i = 1; i < 20; i++) {
+  // `__proto__` attribute key is preserved as an own enumerable property without polluting prototypes.
+  const protoAttrs = JSON.parse('{"__proto__":"safe","emoji":"' + '😀'.repeat(128) + '"}');
+  assert.deepEqual(plain(await frame.shopify.appEvents.emit('proto_event', protoAttrs)), { success: true });
+  const sentProto = frame.posts('appEvent').at(-1).attributes;
+  assert.equal(Object.prototype.hasOwnProperty.call(sentProto, '__proto__'), true);
+  assert.equal(sentProto.__proto__, 'safe');
+  assert.equal(Object.getPrototypeOf(sentProto), Object.prototype);
+
+  // Remaining 18 events of the 20-event burst succeed; 21st is rate-limited.
+  for (let i = 2; i < 20; i++) {
     assert.deepEqual(plain(await frame.shopify.appEvents.emit(`ev_${i}`)), { success: true });
   }
   assert.deepEqual(plain(await frame.shopify.appEvents.emit('ev_over')), {
@@ -888,7 +897,7 @@ test('appEvents.emit waits for admin handshake, validates, rate-limits, and post
   });
   assert.equal(frame.posts('appEvent').length, 20);
 
-  // Refills at 2 events per second (1 token after 500ms).
+  // Refills at 2 events per second using monotonic performance.now() (1 token after 500ms).
   now += 500;
   assert.deepEqual(plain(await frame.shopify.appEvents.emit('ev_after_refill')), { success: true });
   assert.deepEqual(plain(await frame.shopify.appEvents.emit('ev_over_again')), {

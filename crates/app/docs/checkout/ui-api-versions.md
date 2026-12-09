@@ -8,8 +8,9 @@ one entry there. The same file has the owner types and the targets the page rend
 
 ## What differs between 2026-10 and 2027-01
 
-Researched on 2026-10-26 with the `shopify-dev` MCP (`learn_shopify_api`, `search_docs_chunks` and
-`validate` for `polaris-checkout-extensions`), the developer changelog and the npm packages.
+Researched on 2026-10-26 and updated on 2026-12-09 with the `shopify-dev` MCP (`learn_shopify_api`,
+`search_docs_chunks` and `validate` for `polaris-checkout-extensions`), the developer changelog
+and the npm packages.
 
 | | 2026-10 | 2027-01 (RC) |
 | --- | --- | --- |
@@ -42,16 +43,20 @@ reference does not say what a checkout returns at runtime, which this page could
 against a real store.
 
 `shopify.appEvents.emit(eventHandle, attributes?)` is available from **2027-01** on both
-Checkout UI extensions (including address autocomplete) and Customer Account UI extensions; it is
-`undefined` on `2026-10`. It validates `eventHandle` (1–128 characters, `[A-Za-z0-9_.-/]`) and
-optional `attributes` (up to 15 keys of 1–64 `[A-Za-z0-9_.-]` characters, scalar string ≤128 UTF-8
-characters, finite number, or boolean values), enforces the per-extension rate limit (burst of 20
-events, refilled at 2 events per second, returning `{success: false, error: "Exceeded emission
-rate limit."}` when throttled), and never rejects. Events are only dispatched to the host when
-`customerPrivacy.allowedProcessing.analytics` is `true` (and outside the Shop app skin): pending
-consent holds events until analytics processing is allowed, while declined consent discards held
-and new events. Emitted events are logged to the host (`extension-host.js`, `host.appEvents()`)
-and listed in the Functions dialog.
+Checkout UI extensions (including thank-you and address autocomplete) and Customer Account UI
+extensions; it is `undefined` on `2026-10`. It validates `eventHandle` (1–128 characters,
+`[A-Za-z0-9_.-/]`) and optional `attributes` (up to 15 keys of 1–64 `[A-Za-z0-9_.-]` characters,
+scalar string ≤128 UTF-8 characters, finite number, or boolean values), rejects string attribute
+values matching protected customer data (buyer email, phone, or postal code on checkout; buyer
+email on customer account), enforces the per-extension rate limit in `extension-host.js` (burst of
+20 events, refilled at 2 events per second using a monotonic clock, shared across all targets of
+the same extension and preserved across detach/re-attach, returning `{success: false, error:
+"Exceeded emission rate limit."}` when throttled), and never rejects. Events are only dispatched to
+the host when `customerPrivacy.allowedProcessing.analytics` is `true` (and outside the Shop app
+skin): pending consent holds events until analytics processing is allowed, while declined consent
+discards held and new events, and `applyTrackingConsentChange` propagates across all mounted
+extension frames on the page. Emitted events are logged to the host (`extension-host.js`,
+`host.appEvents()`) and listed in the Functions dialog.
 
 Those are the changes Shopify documents for checkout and customer account UI extensions between
 the two releases. The rest of the 2027-01 release notes (collections, discounts, markets,
@@ -92,9 +97,8 @@ Sources: [owner_type changelog (2026-10-08)](https://shopify.dev/changelog/posts
 - `createExtensionHost` leaves those extensions out (no slot, no iframe) and lists them in
   `host.refusals()`. The page shows each as a warning banner, "`handle`: not loaded. `reason`",
   and marks it "not loaded" in the Functions dialog.
-- The `init` message carries `apiVersion`, which the sandbox exposes as
-  `shopify.extension.apiVersion` and uses to gate `shopify.appEvents` (exposed on `2027-01` and
-  later, absent on `2026-10`).
+- The `init` message carries `apiVersion` (exposed as `shopify.extension.apiVersion`) and
+  `appEvents` (from `api.json`, which gates `shopify.appEvents`).
 - State JSON: `extensions[].metafields` is the list of declarations,
   `[{"namespace", "key", "ownerType"?}]` (`ownerType` is the toml's `owner_type`). Absent means
   none declared. `crates/app/src/config.rs` reads them from `[[extensions.metafields]]` and

@@ -1515,6 +1515,10 @@
   const APP_EVENT_BURST = 20;
   const APP_EVENT_REFILL_PER_SEC = 2;
 
+  function setOwnAttribute(target, key, value) {
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  }
+
   function validateAppEvent(eventHandle, attributes) {
     const errors = [];
     if (typeof eventHandle !== 'string' || eventHandle.length === 0) {
@@ -1538,16 +1542,17 @@
           }
           const value = attributes[key];
           if (typeof value === 'string') {
+            // Count Unicode code points (Shopify's 128 UTF-8 character limit) rather than UTF-16 code units.
             if (Array.from(value).length > APP_EVENT_MAX_STRING) {
               errors.push('Attribute "' + key + '" string value must be at most 128 characters.');
             } else {
-              cleanAttributes[key] = value;
+              setOwnAttribute(cleanAttributes, key, value);
             }
           } else if (typeof value === 'number') {
             if (!Number.isFinite(value)) errors.push('Attribute "' + key + '" must be a finite number.');
-            else cleanAttributes[key] = value;
+            else setOwnAttribute(cleanAttributes, key, value);
           } else if (typeof value === 'boolean') {
-            cleanAttributes[key] = value;
+            setOwnAttribute(cleanAttributes, key, value);
           } else {
             errors.push('Attribute "' + key + '" must be a string, finite number, or boolean.');
           }
@@ -1558,11 +1563,17 @@
     return { ok: true, attributes: cleanAttributes };
   }
 
+  function monotonicNow() {
+    if (win.performance && typeof win.performance.now === 'function') return win.performance.now();
+    if (typeof performance !== 'undefined' && typeof performance.now === 'function') return performance.now();
+    return win.Date.now();
+  }
+
   let appEventTokens = APP_EVENT_BURST;
   let appEventLastRefill = null;
 
   function takeAppEventToken() {
-    const now = win.Date.now();
+    const now = monotonicNow();
     if (appEventLastRefill === null) appEventLastRefill = now;
     const elapsed = Math.max(0, now - appEventLastRefill);
     appEventTokens = Math.min(APP_EVENT_BURST, appEventTokens + (elapsed / 1000) * APP_EVENT_REFILL_PER_SEC);

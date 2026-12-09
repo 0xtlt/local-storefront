@@ -19,6 +19,7 @@
 //   runs it from a `blob:` URL of its own: what it throws reaches the page with its message,
 //   though the frame has an opaque origin.
 
+import { API_VERSIONS } from './api-versions.js';
 import { bundleSource } from './extension-host.js';
 
 /** How long the page waits for the check, in milliseconds. */
@@ -375,6 +376,7 @@ export function probe(document, window, sandboxUrl, row, timeout = PROBE_TIMEOUT
             source: text,
             build: data.build,
             apiVersion: data.api,
+            appEvents: Boolean(API_VERSIONS[data.api]?.appEvents),
             ctx: {},
             ext: { settings: {}, capabilities: {}, translations: {}, defaultLocale: null },
             state: {},

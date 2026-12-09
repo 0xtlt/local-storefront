@@ -511,11 +511,16 @@ test('a page lsf has no page for does not mark the app', async () => {
   assert.equal(page.query('.lsf-nav-app').hasAttribute('aria-current'), false);
 });
 
-test('records appEvent notifications sent by App Bridge', async () => {
+test('records appEvent notifications sent by App Bridge and drops/sanitizes forged ones', async () => {
   const page = await connected();
   page.bridge({ type: 'appEvent', eventHandle: 'campaign_published', attributes: { channel: 'email', count: 3 } });
+  page.bridge({ type: 'appEvent', eventHandle: { tag: 'img' }, attributes: { x: 1 } });
+  const forged = { ok: 'yes', big: 1n, nested: { a: 1 } };
+  forged.self = forged;
+  page.bridge({ type: 'appEvent', eventHandle: 'sanitized_event', attributes: forged });
   await settle();
   assert.deepEqual(plain(page.admin.state.appEvents), [
     { eventHandle: 'campaign_published', attributes: { channel: 'email', count: 3 } },
+    { eventHandle: 'sanitized_event', attributes: { ok: 'yes' } },
   ]);
 });

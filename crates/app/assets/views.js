@@ -1041,6 +1041,25 @@ function runDetail(ctx, runs, index) {
       jsonPane(ctx, `${key}:response`, 'HTTP response', entry.exchange.response)));
 }
 
+/** Serializes only own enumerable scalar attributes so forged values cannot throw in `paint()`. */
+function formatAppEventAttributes(attributes) {
+  if (!attributes || typeof attributes !== 'object' || Array.isArray(attributes)) return null;
+  try {
+    const clean = {};
+    let count = 0;
+    for (const key of Object.keys(attributes)) {
+      const value = attributes[key];
+      if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
+        Object.defineProperty(clean, key, { value, enumerable: true, writable: true, configurable: true });
+        count += 1;
+      }
+    }
+    return count > 0 ? JSON.stringify(clean) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** What the page and the app hold besides the runs: the other skin, the extensions, the errors
  * that block the checkout, what the extensions blocked the payment with, and the discounts that
  * were not applied. */
@@ -1099,9 +1118,14 @@ function functionsOverview(ctx) {
         h('strong', null, error.handle), h('code', null, error.target), ` ${error.message}`,
         error.stack && h('details', null, h('summary', null, 'Stack'), h('pre', { class: 'lsf-fn-stack' }, error.stack)))))),
     events.length > 0 && h('div', { 'data-test': 'app-events' }, h('h4', null, 'App events'),
-      h('ul', null, events.map((event, index) => h('li', { key: `${index}:${event.handle}:${event.eventHandle}`, class: focused(event.handle) },
-        h('strong', null, event.handle), h('code', null, event.eventHandle),
-        Object.keys(event.attributes ?? {}).length > 0 && h('code', null, JSON.stringify(event.attributes)))))),
+      h('ul', null, events.map((event, index) => {
+        const handle = String(event?.handle ?? '');
+        const eventHandle = String(event?.eventHandle ?? '');
+        const attributes = formatAppEventAttributes(event?.attributes);
+        return h('li', { key: `${index}:${handle}:${eventHandle}`, class: focused(handle) },
+          h('strong', null, handle), h('code', null, eventHandle),
+          attributes && h('code', null, attributes));
+      }))),
     extensions.length > 0 && h('div', null, h('h4', null, 'Extensions'),
       h('ul', null, extensions.map((ext) => h('li', { key: ext.handle, class: focused(ext.handle) }, h('strong', null, ext.handle), h('span', { class: 'lsf-muted' }, ` ${ext.apiVersion} · `), refused.has(ext.handle) && h('span', { class: 'lsf-chip is-error' }, 'not loaded'), failed.has(ext.handle) && h('span', { class: 'lsf-chip is-error' }, 'error'), (ext.targets ?? []).map((target) => h('code', null, target)))))),
     // The app is not installed on the shop: its extensions are not loaded, and say why.

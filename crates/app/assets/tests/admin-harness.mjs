@@ -201,6 +201,7 @@ export function appFrame({
     HTMLElement,
     customElements,
     MutationObserver,
+    performance,
     ...(nativeFetch ? { fetch: nativeFetch } : {}),
     ...more,
   };

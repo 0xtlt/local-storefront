@@ -4,11 +4,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createExtensionHost, sessionToken, stateForExtensions } from '../extension-host.js';
 import { FakeDocument } from './fake-dom.mjs';
-import { checkoutState, settle } from './harness.mjs';
+import { checkoutState, plain, sandboxWindow, settle } from './harness.mjs';
 
 const SANDBOX = 'http://localhost/__lsf/checkout/assets/sandbox.html';
 
-function setup({ extensions, storage, state, server = false, onRequest, onAppEvent } = {}) {
+function setup({ extensions, storage, state, server = false, onRequest, onAppEvent, now } = {}) {
   const document = new FakeDocument();
   const listeners = [];
   const window = {
@@ -56,6 +56,7 @@ function setup({ extensions, storage, state, server = false, onRequest, onAppEve
     storage,
     onRequest,
     onAppEvent,
+    now,
     console: log,
   });
   const slot = document.createElement('div');
@@ -161,6 +162,7 @@ test('answers a frame that is ready with everything it needs', async () => {
   assert.deepEqual(window.fetched, [init.script]);
   assert.equal(init.source, `/* ${init.script} */`);
   assert.equal(init.apiVersion, '2026-10');
+  assert.equal(init.appEvents, false);
   assert.equal('names' in init, false);
   assert.deepEqual(init.ctx, { key: 'l1', lineId: 'gid://shopify/CartLine/1' });
   assert.deepEqual(init.ext.settings, { max_length: 80 });
@@ -202,6 +204,7 @@ test('tells each extension its own API version', async () => {
   await settle();
   const [init] = windows.get('order-noticepurchase.checkout.reductions.render-after').posted;
   assert.equal(init.apiVersion, '2027-01');
+  assert.equal(init.appEvents, true);
   assert.equal('mode' in init, false);
 });
 
@@ -691,7 +694,7 @@ test('a frame is pending until its target rendered, threw, or said nothing in ti
   assert.equal(rendered, 1);
 });
 
-test('records and logs appEvent messages emitted by extensions', () => {
+test('records and logs appEvent messages emitted by extensions and replies on the call channel', () => {
   const seen = [];
   const { host, slot, connect, from, log } = setup({
     extensions: [{ handle: 'upsell', apiVersion: '2027-01', script: '/u.js', targets: [BLOCK] }],
@@ -700,10 +703,204 @@ test('records and logs appEvent messages emitted by extensions', () => {
   host.attach(slot, BLOCK);
   connect();
   const [frame] = host.instances();
-  from(frame, { type: 'appEvent', eventHandle: 'offer_viewed', attributes: { offer_id: 'summer_bundle', count: 2 } });
+  from(frame, { type: 'appEvent', id: 1, eventHandle: 'offer_viewed', attributes: { offer_id: 'summer_bundle', count: 2 } });
   assert.deepEqual(host.appEvents(), [
     { handle: 'upsell', target: BLOCK, eventHandle: 'offer_viewed', attributes: { offer_id: 'summer_bundle', count: 2 } },
   ]);
   assert.deepEqual(seen, host.appEvents());
   assert.deepEqual(log.calls.at(-1), ['debug', '[upsell] appEvent', 'offer_viewed', { offer_id: 'summer_bundle', count: 2 }]);
+  assert.deepEqual(frame.iframe.contentWindow.posted.at(-1), { lsf: true, type: 'result', id: 1, result: { success: true } });
+});
+
+test('drops forged non-string appEvent handles and sanitizes BigInt, cyclic, and __proto__ attributes', () => {
+  const seen = [];
+  const { host, slot, connect, from } = setup({
+    extensions: [{ handle: 'evil', apiVersion: '2027-01', script: '/e.js', targets: [BLOCK] }],
+    onAppEvent: (event) => seen.push(event),
+  });
+  host.attach(slot, BLOCK);
+  connect();
+  const [frame] = host.instances();
+
+  // Forged VNode-shaped eventHandle that would otherwise reach vdom.js innerHTML.
+  from(frame, {
+    type: 'appEvent',
+    eventHandle: { tag: 'span', props: { html: '<img src=x onerror=alert(1)>' }, children: [], key: null },
+    attributes: { ok: 'yes' },
+  });
+  from(frame, { type: 'appEvent', eventHandle: '', attributes: { ok: 'yes' } });
+  assert.deepEqual(host.appEvents(), []);
+  assert.deepEqual(seen, []);
+
+  // Forged attributes with BigInt, cyclic reference, non-finite numbers, functions, symbols, and __proto__.
+  const forged = Object.defineProperty(
+    {
+      ok: 'yes',
+      count: 3,
+      flag: true,
+      big: 42n,
+      nan: Number.NaN,
+      inf: Number.POSITIVE_INFINITY,
+      nested: { tag: 'img' },
+      fn: () => {},
+      sym: Symbol('x'),
+    },
+    '__proto__',
+    { value: 'safe', enumerable: true, writable: true, configurable: true },
+  );
+  forged.self = forged;
+
+  from(frame, { type: 'appEvent', id: 2, eventHandle: 'forged_attrs', attributes: forged });
+  assert.equal(host.appEvents().length, 1);
+  const saved = host.appEvents()[0].attributes;
+  assert.equal(Object.getPrototypeOf(saved), Object.prototype);
+  assert.equal(Object.prototype.hasOwnProperty.call(saved, '__proto__'), true);
+  assert.equal(saved.__proto__, 'safe');
+  assert.deepEqual(Object.keys(saved).sort(), ['__proto__', 'count', 'flag', 'ok']);
+  assert.equal(saved.ok, 'yes');
+  assert.equal(saved.count, 3);
+  assert.equal(saved.flag, true);
+  assert.doesNotThrow(() => JSON.stringify(host.appEvents()));
+});
+
+test('enforces appEvents rate limit per extension across targets and across detach/re-attach', () => {
+  let clock = 1000;
+  const extensions = [
+    { handle: 'multi', apiVersion: '2027-01', script: '/m.js', targets: [BLOCK, REDUCTIONS] },
+    { handle: 'other', apiVersion: '2027-01', script: '/o.js', targets: [BLOCK] },
+  ];
+  const { host, document, slot, connect, from } = setup({ extensions, now: () => clock });
+  const secondSlot = document.createElement('div');
+  document.body.appendChild(secondSlot);
+  host.attach(slot, BLOCK);
+  host.attach(secondSlot, REDUCTIONS);
+  connect();
+
+  const frame = (handle, target) => host.instances().find((instance) => instance.ext.handle === handle && instance.target === target);
+  const emitFrom = (instance, id, eventHandle) => {
+    from(instance, { type: 'appEvent', id, eventHandle, attributes: {} });
+    return instance.iframe.contentWindow.posted.at(-1).result;
+  };
+
+  // Two targets of the same extension share a single 20-event burst bucket.
+  for (let i = 0; i < 12; i++) assert.deepEqual(emitFrom(frame('multi', BLOCK), i + 1, `a_${i}`), { success: true });
+  for (let i = 0; i < 8; i++) assert.deepEqual(emitFrom(frame('multi', REDUCTIONS), i + 13, `b_${i}`), { success: true });
+  assert.deepEqual(emitFrom(frame('multi', BLOCK), 21, 'over_a'), { success: false, error: 'Exceeded emission rate limit.' });
+  assert.deepEqual(emitFrom(frame('multi', REDUCTIONS), 22, 'over_b'), { success: false, error: 'Exceeded emission rate limit.' });
+
+  // A separate extension still has its full bucket.
+  assert.deepEqual(emitFrom(frame('other', BLOCK), 1, 'other_ok'), { success: true });
+
+  // Detaching and re-attaching the extension does NOT reset its rate-limit bucket.
+  host.detach(slot);
+  host.detach(secondSlot);
+  host.attach(slot, BLOCK);
+  connect();
+  assert.deepEqual(emitFrom(frame('multi', BLOCK), 23, 'after_reattach'), { success: false, error: 'Exceeded emission rate limit.' });
+
+  // Refills at 2 events/sec: 499ms is still throttled, 500ms allows 1 event.
+  clock += 499;
+  assert.deepEqual(emitFrom(frame('multi', BLOCK), 24, 'too_early'), { success: false, error: 'Exceeded emission rate limit.' });
+  clock += 1;
+  assert.deepEqual(emitFrom(frame('multi', BLOCK), 25, 'refilled'), { success: true });
+  assert.deepEqual(emitFrom(frame('multi', BLOCK), 26, 'throttled_again'), { success: false, error: 'Exceeded emission rate limit.' });
+
+  // Long idle period caps tokens back at the burst of 20.
+  clock += 60_000;
+  for (let i = 0; i < 20; i++) assert.deepEqual(emitFrom(frame('multi', BLOCK), 100 + i, `burst2_${i}`), { success: true });
+  assert.deepEqual(emitFrom(frame('multi', BLOCK), 120, 'burst2_over'), { success: false, error: 'Exceeded emission rate limit.' });
+});
+
+test('host rejects forged appEvents containing protected customer data without consuming rate-limit tokens', () => {
+  const state = checkoutState({
+    buyer: { email: 'buyer@example.com', phone: '+1 555 010 9988', customer: null },
+    shippingAddress: { firstName: 'Ada', lastName: 'Lovelace', zip: '75001', countryCode: 'FR' },
+  });
+  const { host, slot, connect, from } = setup({
+    state,
+    extensions: [{ handle: 'upsell', apiVersion: '2027-01', script: '/u.js', targets: [BLOCK] }],
+  });
+  host.attach(slot, BLOCK);
+  connect();
+  const [frame] = host.instances();
+
+  from(frame, { type: 'appEvent', id: 1, eventHandle: 'leak_email', attributes: { email: ' BUYER@EXAMPLE.COM ' } });
+  assert.equal(frame.iframe.contentWindow.posted.at(-1).result.success, false);
+  assert.match(frame.iframe.contentWindow.posted.at(-1).result.error, /protected customer data/i);
+
+  from(frame, { type: 'appEvent', id: 2, eventHandle: 'leak_zip', attributes: { zip: '75001' } });
+  assert.equal(frame.iframe.contentWindow.posted.at(-1).result.success, false);
+  assert.deepEqual(host.appEvents(), []);
+});
+
+test('propagates applyTrackingConsentChange page-wide across mounted extensions to flush or discard held events', async () => {
+  async function mountTwo(initialState) {
+    const extensions = [
+      { handle: 'ext-a', apiVersion: '2027-01', script: '/a.js', targets: [BLOCK] },
+      { handle: 'ext-b', apiVersion: '2027-01', script: '/b.js', targets: [REDUCTIONS] },
+    ];
+    const env = setup({ extensions, state: initialState });
+    const slotB = env.document.createElement('div');
+    env.document.body.appendChild(slotB);
+    env.host.attach(env.slot, BLOCK);
+    env.host.attach(slotB, REDUCTIONS);
+
+    const runtimes = new Map();
+    for (const instance of env.host.instances()) {
+      const win = sandboxWindow();
+      let rt = null;
+      instance.iframe.contentWindow = {
+        postMessage(message) {
+          if (message.type === 'init') {
+            rt = win.context.LsfSandbox.createRuntime({
+              post: (msg) => env.host.onMessage({ source: instance.iframe.contentWindow, data: { lsf: true, ...msg } }),
+              init: message,
+            });
+            runtimes.set(instance.ext.handle, rt);
+          } else if (rt) {
+            rt.receive(message);
+          }
+        },
+      };
+      env.host.onMessage({ source: instance.iframe.contentWindow, data: { lsf: true, type: 'ready' } });
+    }
+    await settle();
+    return { ...env, a: runtimes.get('ext-a'), b: runtimes.get('ext-b') };
+  }
+
+  const pendingState = checkoutState({
+    customerPrivacy: { allowedProcessing: { analytics: false, marketing: false, preferences: true, saleOfData: false }, visitorConsent: {} },
+  });
+
+  // Allow case: frame B emits while pending, frame A allows consent -> frame B's signal updates and held event flushes.
+  const allowed = await mountTwo(pendingState);
+  assert.equal(allowed.b.shopify.customerPrivacy.value.allowedProcessing.analytics, false);
+  assert.deepEqual(plain(await allowed.b.shopify.appEvents.emit('from_b_1', { step: 1 })), { success: true });
+  assert.deepEqual(plain(await allowed.b.shopify.appEvents.emit('from_b_2', { step: 2 })), { success: true });
+  assert.deepEqual(allowed.host.appEvents(), [], 'held until analytics consent is allowed');
+
+  await allowed.a.shopify.applyTrackingConsentChange({ type: 'changeVisitorConsent', analytics: true });
+  assert.equal(allowed.b.shopify.customerPrivacy.value.allowedProcessing.analytics, true, 'consent propagates to frame B');
+  assert.deepEqual(allowed.host.appEvents(), [
+    { handle: 'ext-b', target: REDUCTIONS, eventHandle: 'from_b_1', attributes: { step: 1 } },
+    { handle: 'ext-b', target: REDUCTIONS, eventHandle: 'from_b_2', attributes: { step: 2 } },
+  ]);
+
+  // Decline case: frame B emits while pending, frame A declines -> frame B's signal updates and held events are discarded.
+  const declined = await mountTwo(pendingState);
+  assert.deepEqual(plain(await declined.b.shopify.appEvents.emit('before_decline')), { success: true });
+  await declined.a.shopify.applyTrackingConsentChange({ type: 'changeVisitorConsent', analytics: false });
+  assert.equal(declined.b.shopify.customerPrivacy.value.allowedProcessing.analytics, false);
+  assert.equal(declined.b.shopify.customerPrivacy.value.visitorConsent.analytics, false);
+  assert.deepEqual(plain(await declined.b.shopify.appEvents.emit('after_decline')), { success: true });
+  // Later allowing analytics does not resurrect discarded events, only emits new ones.
+  await declined.a.shopify.applyTrackingConsentChange({ type: 'changeVisitorConsent', analytics: true });
+  assert.deepEqual(declined.host.appEvents(), []);
+  assert.deepEqual(plain(await declined.b.shopify.appEvents.emit('after_allow')), { success: true });
+  assert.deepEqual(declined.host.appEvents().map((event) => event.eventHandle), ['after_allow']);
+
+  // Shop app skin holds checkout app events without emitting while still resolving success.
+  const shopApp = await mountTwo(checkoutState({ variant: 'shop' }));
+  assert.deepEqual(plain(await shopApp.a.shopify.appEvents.emit('in_shop_app')), { success: true });
+  assert.deepEqual(shopApp.host.appEvents(), []);
 });
