@@ -2059,3 +2059,792 @@ fn metafield_changes_on_a_customer_move_its_updated_at() {
     assert_eq!(read_updated_at(&mut shop), updated_t6);
     assert!(polled_ids(&mut shop, &updated_t5).contains(&id));
 }
+
+/// Runs a GraphQL request against the 2027-01 Admin API schema and resolver.
+fn run_2027_01(shop: &mut ShopState, query: &str, variables: Value) -> Value {
+    let version = crate::admin::version::ApiVersion::get("2027-01").unwrap();
+    let mut resolver = ShopResolver::new(shop, Registry::standard()).with_version(version);
+    let mut request = Request::new(query);
+    if !variables.is_null() {
+        request = request.with_variables(variables);
+    }
+    let mut answer = graphql::run(version.schema(), &mut resolver, &request, None);
+    answer.extensions.extend(resolver.extensions());
+    answer.to_json()
+}
+
+const FILE_CREATE_2027: &str = "mutation($files: [FileCreateInput!]!) { fileCreate(files: $files) {
+    files {
+        __typename id name path parentDirectoryId alt fileStatus fileErrors { code }
+        ... on Directory { files(first: 10, sortKey: FILENAME) { nodes { id name path } } }
+        ... on MediaImage { image { url } }
+        ... on GenericFile { url }
+    }
+    userErrors { field message code }
+} }";
+
+#[test]
+fn creates_nested_directories_files_and_queries_by_identifier_and_count_in_2027_01() {
+    let mut shop = rich();
+    shop.take_events();
+
+    let initial_count = run_2027_01(&mut shop, "{ filesCount { count precision } }", Value::Null);
+    let base_count = initial_count["data"]["filesCount"]["count"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(initial_count["data"]["filesCount"]["precision"], "EXACT");
+
+    // Create root directory (omitting originalSource).
+    let created_root = run_2027_01(
+        &mut shop,
+        FILE_CREATE_2027,
+        json!({"files": [{"contentType": "DIRECTORY", "filename": "assets", "alt": "Store assets"}]}),
+    );
+    assert_eq!(
+        created_root["data"]["fileCreate"]["userErrors"],
+        json!([]),
+        "{created_root}"
+    );
+    assert!(
+        created_root["extensions"].get("lsf").is_none(),
+        "directory creation should produce no notes or defaulted fields: {created_root}"
+    );
+    let assets = &created_root["data"]["fileCreate"]["files"][0];
+    let assets_id = assets["id"].as_str().unwrap().to_string();
+    assert!(assets_id.starts_with("gid://shopify/Directory/"));
+    assert_eq!(assets["__typename"], "Directory");
+    assert_eq!(assets["name"], "assets");
+    assert_eq!(assets["path"], "public/assets");
+    assert_eq!(assets["parentDirectoryId"], Value::Null);
+    assert_eq!(assets["fileStatus"], "READY");
+    assert_eq!(assets["fileErrors"], json!([]));
+    assert_eq!(assets["files"]["nodes"], json!([]));
+
+    // Create nested directory via parentDirectoryId, plus a deeper directory and image in one batch.
+    let nested = run_2027_01(
+        &mut shop,
+        FILE_CREATE_2027,
+        json!({"files": [
+            {"contentType": "DIRECTORY", "filename": "images", "parentDirectoryId": assets_id},
+            {"contentType": "DIRECTORY", "filename": "icons", "parentDirectoryPath": "public/assets/images"},
+            {"contentType": "IMAGE", "originalSource": "https://cdn.example/logo.png", "parentDirectoryPath": "public/assets/images"},
+            {"contentType": "IMAGE", "originalSource": "https://cdn.example/logo.png", "parentDirectoryPath": "public/assets/images/icons"},
+            {"contentType": "FILE", "originalSource": "https://cdn.example/guide.pdf", "parentDirectoryId": assets_id},
+        ]}),
+    );
+    assert_eq!(
+        nested["data"]["fileCreate"]["userErrors"],
+        json!([]),
+        "{nested}"
+    );
+    let items = nested["data"]["fileCreate"]["files"].as_array().unwrap();
+    let images_id = items[0]["id"].as_str().unwrap().to_string();
+    let icons_id = items[1]["id"].as_str().unwrap().to_string();
+    let logo_id = items[2]["id"].as_str().unwrap().to_string();
+    let icon_logo_id = items[3]["id"].as_str().unwrap().to_string();
+    let pdf_id = items[4]["id"].as_str().unwrap().to_string();
+
+    assert_eq!(items[0]["path"], "public/assets/images");
+    assert_eq!(items[0]["parentDirectoryId"], json!(assets_id));
+    assert_eq!(items[1]["path"], "public/assets/images/icons");
+    assert_eq!(items[1]["parentDirectoryId"], json!(images_id));
+    assert_eq!(items[2]["path"], "public/assets/images/logo.png");
+    assert_eq!(items[2]["parentDirectoryId"], json!(images_id));
+    // Same filename in a different directory does not collide.
+    assert_eq!(items[3]["path"], "public/assets/images/icons/logo.png");
+    assert_eq!(items[3]["parentDirectoryId"], json!(icons_id));
+    assert_eq!(items[4]["path"], "public/assets/guide.pdf");
+    assert_eq!(items[4]["parentDirectoryId"], json!(assets_id));
+
+    // Query via fileByIdentifier (by path and by id) and inspect Directory.files.
+    let by_path = run_2027_01(
+        &mut shop,
+        "{
+            dir: fileByIdentifier(identifier: {path: \"public/assets\"}) {
+                __typename id name path parentDirectoryId
+                ... on Directory { files(first: 10, sortKey: FILENAME) { nodes { id name path } } }
+            }
+            img: fileByIdentifier(identifier: {path: \"public/assets/images/logo.png\"}) {
+                __typename id name path parentDirectoryId
+            }
+            byId: fileByIdentifier(identifier: {id: \"REPLACE_ID\"}) {
+                __typename id name path
+            }
+            missing: fileByIdentifier(identifier: {path: \"public/does-not-exist\"}) { id }
+            invalid: fileByIdentifier(identifier: {path: \"../escape\"}) { id }
+        }"
+        .replace("REPLACE_ID", &pdf_id)
+        .as_str(),
+        Value::Null,
+    );
+    assert_eq!(by_path["data"]["dir"]["id"], json!(assets_id), "{by_path}");
+    // Directory.files lists only direct children (guide.pdf and images), sorted by FILENAME.
+    assert_eq!(
+        by_path["data"]["dir"]["files"]["nodes"],
+        json!([
+            {"id": pdf_id, "name": "guide.pdf", "path": "public/assets/guide.pdf"},
+            {"id": images_id, "name": "images", "path": "public/assets/images"},
+        ])
+    );
+    assert_eq!(by_path["data"]["img"]["id"], json!(logo_id));
+    assert_eq!(
+        by_path["data"]["img"]["parentDirectoryId"],
+        json!(images_id)
+    );
+    assert_eq!(by_path["data"]["byId"]["id"], json!(pdf_id));
+    assert_eq!(by_path["data"]["byId"]["path"], "public/assets/guide.pdf");
+    assert_eq!(by_path["data"]["missing"], Value::Null);
+    assert_eq!(by_path["data"]["invalid"], Value::Null);
+
+    // Seeded files also resolve name, path, parentDirectoryId and fileByIdentifier by path.
+    let seeded_list = run_2027_01(
+        &mut shop,
+        "{ files(first: 5, query: \"parent_directory_path:'public'\") { nodes { id name path parentDirectoryId } } }",
+        Value::Null,
+    );
+    let first_seeded = &seeded_list["data"]["files"]["nodes"][0];
+    let seeded_path = first_seeded["path"].as_str().unwrap();
+    assert!(seeded_path.starts_with("public/"), "{seeded_list}");
+    assert_eq!(first_seeded["parentDirectoryId"], Value::Null);
+    let seeded_lookup = run_2027_01(
+        &mut shop,
+        "query($path: String!) { fileByIdentifier(identifier: {path: $path}) { id path } }",
+        json!({"path": seeded_path}),
+    );
+    assert_eq!(
+        seeded_lookup["data"]["fileByIdentifier"]["id"],
+        first_seeded["id"]
+    );
+
+    // filesCount: total, scoped by parent_directory_path & parent_directory_id, limit AT_LEAST & null.
+    let assets_num = assets_id.rsplit('/').next().unwrap();
+    let counts = run_2027_01(
+        &mut shop,
+        &format!(
+            "{{
+                total: filesCount {{ count precision }}
+                limited: filesCount(limit: 2) {{ count precision }}
+                unlimited: filesCount(limit: null) {{ count precision }}
+                inAssets: filesCount(query: \"parent_directory_path:'public/assets'\") {{ count precision }}
+                underAssets: filesCount(query: \"parent_directory_path:'public/assets' OR parent_directory_path:public/assets/*\") {{ count precision }}
+                byParentId: filesCount(query: \"parent_directory_id:{assets_num}\") {{ count precision }}
+                dirsOnly: filesCount(query: \"media_type:DIRECTORY\") {{ count precision }}
+            }}"
+        ),
+        Value::Null,
+    );
+    assert_eq!(
+        counts["data"]["total"],
+        json!({"count": base_count + 6, "precision": "EXACT"}),
+        "{counts}"
+    );
+    assert_eq!(
+        counts["data"]["limited"],
+        json!({"count": 2, "precision": "AT_LEAST"})
+    );
+    assert_eq!(
+        counts["data"]["unlimited"],
+        json!({"count": base_count + 6, "precision": "EXACT"})
+    );
+    assert_eq!(
+        counts["data"]["inAssets"],
+        json!({"count": 2, "precision": "EXACT"})
+    );
+    assert_eq!(
+        counts["data"]["underAssets"],
+        json!({"count": 5, "precision": "EXACT"})
+    );
+    assert_eq!(
+        counts["data"]["byParentId"],
+        json!({"count": 2, "precision": "EXACT"})
+    );
+    assert_eq!(
+        counts["data"]["dirsOnly"],
+        json!({"count": 3, "precision": "EXACT"})
+    );
+
+    // node(id:) resolves Directory in 2027-01.
+    let node_read = run_2027_01(
+        &mut shop,
+        "query($id: ID!) { node(id: $id) { __typename ... on Directory { id name path } } }",
+        json!({"id": icons_id}),
+    );
+    assert_eq!(
+        node_read["data"]["node"],
+        json!({"__typename": "Directory", "id": icons_id, "name": "icons", "path": "public/assets/images/icons"})
+    );
+
+    // 2026-10 compatibility: Directory records are hidden from 2026-10 files query and mutations.
+    let v2026_files = run(
+        &mut shop,
+        "{ files(first: 100) { nodes { __typename id } } }",
+        Value::Null,
+    );
+    let types_2026: Vec<&str> = v2026_files["data"]["files"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["__typename"].as_str().unwrap())
+        .collect();
+    assert!(!types_2026.contains(&"Directory"), "{v2026_files}");
+    let v2026_delete_dir = run(
+        &mut shop,
+        "mutation($ids: [ID!]!) { fileDelete(fileIds: $ids) { deletedFileIds userErrors { code } } }",
+        json!({"ids": [assets_id]}),
+    );
+    assert_eq!(
+        v2026_delete_dir["data"]["fileDelete"]["userErrors"][0]["code"],
+        "FILE_DOES_NOT_EXIST"
+    );
+    let v2026_node = run(
+        &mut shop,
+        "query($id: ID!) { node(id: $id) { __typename id } }",
+        json!({"id": assets_id}),
+    );
+    assert_eq!(v2026_node["data"]["node"], Value::Null, "{v2026_node}");
+    assert_eq!(
+        v2026_node["errors"][0]["extensions"]["code"], "RESOURCE_NOT_FOUND",
+        "{v2026_node}"
+    );
+    let v2026_nodes = run(
+        &mut shop,
+        "query($ids: [ID!]!) { nodes(ids: $ids) { __typename id } }",
+        json!({"ids": [assets_id]}),
+    );
+    assert!(v2026_nodes.get("errors").is_none(), "{v2026_nodes}");
+    assert_eq!(v2026_nodes["data"]["nodes"], json!([null]), "{v2026_nodes}");
+    // Avoid unused warning for icon_logo_id by verifying lookup by id.
+    let icon_lookup = run_2027_01(
+        &mut shop,
+        "query($id: ID!) { fileByIdentifier(identifier: {id: $id}) { path } }",
+        json!({"id": icon_logo_id}),
+    );
+    assert_eq!(
+        icon_lookup["data"]["fileByIdentifier"]["path"],
+        "public/assets/images/icons/logo.png"
+    );
+}
+
+#[test]
+fn updates_moves_renames_and_deletes_directories_and_files_in_2027_01() {
+    let mut shop = rich();
+    let created = run_2027_01(
+        &mut shop,
+        FILE_CREATE_2027,
+        json!({"files": [
+            {"contentType": "DIRECTORY", "filename": "brand"},
+            {"contentType": "DIRECTORY", "filename": "archive"},
+            {"contentType": "DIRECTORY", "filename": "logos", "parentDirectoryPath": "public/brand"},
+            {"contentType": "IMAGE", "originalSource": "https://cdn.example/mark.png", "parentDirectoryPath": "public/brand/logos"},
+        ]}),
+    );
+    let items = created["data"]["fileCreate"]["files"].as_array().unwrap();
+    let brand_id = items[0]["id"].as_str().unwrap().to_string();
+    let archive_id = items[1]["id"].as_str().unwrap().to_string();
+    let logos_id = items[2]["id"].as_str().unwrap().to_string();
+    let mark_id = items[3]["id"].as_str().unwrap().to_string();
+
+    let update_q = "mutation($files: [FileUpdateInput!]!) { fileUpdate(files: $files) {
+        files { __typename id name path parentDirectoryId alt }
+        userErrors { field message code }
+    } }";
+
+    // Rename directory `brand` -> `media`: descendants' paths cascade automatically.
+    let renamed = run_2027_01(
+        &mut shop,
+        update_q,
+        json!({"files": [{"id": brand_id, "filename": "media"}]}),
+    );
+    assert_eq!(
+        renamed["data"]["fileUpdate"]["userErrors"],
+        json!([]),
+        "{renamed}"
+    );
+    assert_eq!(
+        renamed["data"]["fileUpdate"]["files"][0]["path"],
+        "public/media"
+    );
+    let cascaded = run_2027_01(
+        &mut shop,
+        "{
+            oldPath: fileByIdentifier(identifier: {path: \"public/brand/logos/mark.png\"}) { id }
+            newDir: fileByIdentifier(identifier: {path: \"public/media/logos\"}) { id path parentDirectoryId }
+            newFile: fileByIdentifier(identifier: {path: \"public/media/logos/mark.png\"}) { id path parentDirectoryId ... on MediaImage { image { url } } }
+        }",
+        Value::Null,
+    );
+    assert_eq!(cascaded["data"]["oldPath"], Value::Null);
+    assert_eq!(cascaded["data"]["newDir"]["id"], json!(logos_id));
+    assert_eq!(cascaded["data"]["newFile"]["id"], json!(mark_id));
+    assert_eq!(
+        cascaded["data"]["newFile"]["image"]["url"],
+        "https://cdn.example/mark.png"
+    );
+
+    // Move directory `media` into `archive` via parentDirectoryId: descendants update again.
+    let moved_dir = run_2027_01(
+        &mut shop,
+        update_q,
+        json!({"files": [{"path": "public/media", "parentDirectoryId": archive_id}]}),
+    );
+    assert_eq!(
+        moved_dir["data"]["fileUpdate"]["userErrors"],
+        json!([]),
+        "{moved_dir}"
+    );
+    assert_eq!(
+        moved_dir["data"]["fileUpdate"]["files"][0]["path"],
+        "public/archive/media"
+    );
+    let moved_file_check = run_2027_01(
+        &mut shop,
+        "{ fileByIdentifier(identifier: {path: \"public/archive/media/logos/mark.png\"}) { id } }",
+        Value::Null,
+    );
+    assert_eq!(
+        moved_file_check["data"]["fileByIdentifier"]["id"],
+        json!(mark_id)
+    );
+
+    // Move file to top-level public root via parentDirectoryPath: "public" (identified by path).
+    let moved_root = run_2027_01(
+        &mut shop,
+        update_q,
+        json!({"files": [{"path": "public/archive/media/logos/mark.png", "parentDirectoryPath": "public", "alt": "Moved"}]}),
+    );
+    assert_eq!(
+        moved_root["data"]["fileUpdate"]["userErrors"],
+        json!([]),
+        "{moved_root}"
+    );
+    assert_eq!(
+        moved_root["data"]["fileUpdate"]["files"][0],
+        json!({
+            "__typename": "MediaImage",
+            "id": mark_id,
+            "name": "mark.png",
+            "path": "public/mark.png",
+            "parentDirectoryId": null,
+            "alt": "Moved",
+        })
+    );
+
+    let delete_q = "mutation($fileIds: [ID!], $paths: [String!]) {
+        fileDelete(fileIds: $fileIds, paths: $paths) {
+            deletedFileIds
+            userErrors { field message code }
+        }
+    }";
+
+    // Non-empty directory cannot be deleted on its own.
+    let non_empty = run_2027_01(&mut shop, delete_q, json!({"paths": ["public/archive"]}));
+    assert_eq!(
+        non_empty["data"]["fileDelete"]["deletedFileIds"],
+        Value::Null
+    );
+    assert_eq!(
+        non_empty["data"]["fileDelete"]["userErrors"][0]["code"],
+        "DIRECTORY_NOT_EMPTY"
+    );
+
+    // Delete file by path, then empty leaf directory by path, then remaining directories together.
+    let del_file = run_2027_01(&mut shop, delete_q, json!({"paths": ["public/mark.png"]}));
+    assert_eq!(del_file["data"]["fileDelete"]["userErrors"], json!([]));
+    assert_eq!(
+        del_file["data"]["fileDelete"]["deletedFileIds"],
+        json!([mark_id])
+    );
+
+    let del_leaf = run_2027_01(
+        &mut shop,
+        delete_q,
+        json!({"paths": ["public/archive/media/logos"]}),
+    );
+    assert_eq!(del_leaf["data"]["fileDelete"]["userErrors"], json!([]));
+    assert_eq!(
+        del_leaf["data"]["fileDelete"]["deletedFileIds"],
+        json!([logos_id])
+    );
+
+    // Deleting a parent and its only remaining child directory in one call succeeds.
+    let del_pair = run_2027_01(
+        &mut shop,
+        delete_q,
+        json!({"fileIds": [archive_id], "paths": ["public/archive/media"]}),
+    );
+    assert_eq!(del_pair["data"]["fileDelete"]["userErrors"], json!([]));
+    assert_eq!(
+        del_pair["data"]["fileDelete"]["deletedFileIds"],
+        json!([archive_id, brand_id])
+    );
+}
+
+#[test]
+fn enforces_directory_and_path_error_codes_in_2027_01() {
+    let mut shop = rich();
+    let created = run_2027_01(
+        &mut shop,
+        FILE_CREATE_2027,
+        json!({"files": [
+            {"contentType": "DIRECTORY", "filename": "docs"},
+            {"contentType": "DIRECTORY", "filename": "sub", "parentDirectoryPath": "public/docs"},
+            {"contentType": "FILE", "originalSource": "https://cdn.example/readme.txt", "parentDirectoryPath": "public/docs"},
+        ]}),
+    );
+    assert_eq!(created["data"]["fileCreate"]["userErrors"], json!([]));
+    let docs_id = created["data"]["fileCreate"]["files"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let sub_id = created["data"]["fileCreate"]["files"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let readme_id = created["data"]["fileCreate"]["files"][2]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Missing originalSource on non-directory IMAGE and FILE still fails with INVALID_IMAGE_SOURCE_URL.
+    let missing_source = run_2027_01(
+        &mut shop,
+        FILE_CREATE_2027,
+        json!({"files": [
+            {"contentType": "IMAGE", "filename": "missing.png"},
+            {"contentType": "FILE", "filename": "missing.pdf"},
+            {"filename": "unspecified.png"},
+        ]}),
+    );
+    let codes: Vec<&str> = missing_source["data"]["fileCreate"]["userErrors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|err| err["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "INVALID_IMAGE_SOURCE_URL",
+            "INVALID_IMAGE_SOURCE_URL",
+            "INVALID_IMAGE_SOURCE_URL",
+        ]
+    );
+
+    // fileCreate validation errors for directories & parent paths.
+    let bad_creates = run_2027_01(
+        &mut shop,
+        FILE_CREATE_2027,
+        json!({"files": [
+            {"contentType": "DIRECTORY", "filename": "   "},
+            {"contentType": "DIRECTORY", "filename": "a/b"},
+            {"contentType": "DIRECTORY", "filename": "public"},
+            {"contentType": "DIRECTORY", "filename": "docs", "duplicateResolutionMode": "RAISE_ERROR"},
+            {"contentType": "DIRECTORY", "filename": "dup", "duplicateResolutionMode": "REPLACE"},
+            {"contentType": "DIRECTORY", "filename": "with-src", "originalSource": "https://cdn.example/x.png"},
+            {"contentType": "DIRECTORY", "filename": "both", "parentDirectoryId": docs_id, "parentDirectoryPath": "public/docs"},
+            {"contentType": "DIRECTORY", "filename": "bad-path", "parentDirectoryPath": "../secret"},
+            {"contentType": "DIRECTORY", "filename": "missing-parent", "parentDirectoryPath": "public/nope"},
+            {"contentType": "DIRECTORY", "filename": "file-parent", "parentDirectoryPath": "public/docs/readme.txt"},
+        ]}),
+    );
+    let create_codes: Vec<&str> = bad_creates["data"]["fileCreate"]["userErrors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|err| err["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        create_codes,
+        [
+            "BLANK",
+            "INVALID_FILENAME",
+            "RESERVED_DIRECTORY_NAME",
+            "FILENAME_ALREADY_EXISTS",
+            "INVALID_DUPLICATE_MODE_FOR_TYPE",
+            "INVALID",
+            "INVALID",
+            "INVALID",
+            "FILE_DOES_NOT_EXIST",
+            "INVALID",
+        ],
+        "{bad_creates}"
+    );
+
+    // fileUpdate validation errors: cycles, batch directory rename/move, missing/conflicting identifiers, reserved names.
+    let update_q = "mutation($files: [FileUpdateInput!]!) { fileUpdate(files: $files) { files { id } userErrors { field code } } }";
+    let self_move = run_2027_01(
+        &mut shop,
+        update_q,
+        json!({"files": [{"id": docs_id, "parentDirectoryId": sub_id}]}),
+    );
+    assert_eq!(
+        self_move["data"]["fileUpdate"]["userErrors"][0]["code"],
+        "INVALID_DIRECTORY_MOVE"
+    );
+
+    let batch_dir = run_2027_01(
+        &mut shop,
+        update_q,
+        json!({"files": [
+            {"id": docs_id, "filename": "documents"},
+            {"id": readme_id, "alt": "Docs readme"},
+        ]}),
+    );
+    assert_eq!(
+        batch_dir["data"]["fileUpdate"]["userErrors"][0]["code"],
+        "BATCH_DIRECTORY_MUTATION_NOT_ALLOWED"
+    );
+
+    let reserved_rename = run_2027_01(
+        &mut shop,
+        update_q,
+        json!({"files": [{"id": docs_id, "filename": "private"}]}),
+    );
+    assert_eq!(
+        reserved_rename["data"]["fileUpdate"]["userErrors"][0]["code"],
+        "RESERVED_DIRECTORY_NAME"
+    );
+
+    let bad_identifiers = run_2027_01(
+        &mut shop,
+        update_q,
+        json!({"files": [
+            {"alt": "No identifier"},
+            {"id": readme_id, "path": "public/docs/readme.txt", "alt": "Both"},
+            {"path": "../escape", "alt": "Invalid"},
+            {"path": "public/missing.txt", "alt": "Missing"},
+        ]}),
+    );
+    let id_codes: Vec<&str> = bad_identifiers["data"]["fileUpdate"]["userErrors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|err| err["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        id_codes,
+        [
+            "MISSING_ARGUMENTS",
+            "TOO_MANY_ARGUMENTS",
+            "INVALID",
+            "FILE_DOES_NOT_EXIST",
+        ]
+    );
+
+    // fileDelete validation errors: neither argument, blank/invalid/missing paths.
+    let delete_q = "mutation($fileIds: [ID!], $paths: [String!]) {
+        fileDelete(fileIds: $fileIds, paths: $paths) {
+            deletedFileIds
+            userErrors { field code }
+        }
+    }";
+    let neither = run_2027_01(&mut shop, delete_q, json!({}));
+    assert_eq!(
+        neither["data"]["fileDelete"]["userErrors"][0]["code"],
+        "MISSING_ARGUMENTS"
+    );
+    let bad_paths = run_2027_01(
+        &mut shop,
+        delete_q,
+        json!({"paths": ["", "private/secret", "public/missing.txt"]}),
+    );
+    let delete_codes: Vec<&str> = bad_paths["data"]["fileDelete"]["userErrors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|err| err["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(delete_codes, ["BLANK", "INVALID", "FILE_DOES_NOT_EXIST"]);
+}
+
+#[test]
+fn file_update_blank_filename_uses_version_compatible_error_code() {
+    let mut shop = rich();
+    let created = run(
+        &mut shop,
+        FILE_CREATE,
+        json!({"files": [{"originalSource": "https://cdn.example/banner.png", "filename": "banner.png"}]}),
+    );
+    assert_eq!(
+        created["data"]["fileCreate"]["userErrors"],
+        json!([]),
+        "{created}"
+    );
+    let file_id = created["data"]["fileCreate"]["files"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let update_q = "mutation($files: [FileUpdateInput!]!) { fileUpdate(files: $files) { files { id } userErrors { field message code } } }";
+
+    // 2026-10 FilesErrorCode does not contain BLANK; emit INVALID_FILENAME with no top-level errors.
+    let v2026 = run(
+        &mut shop,
+        update_q,
+        json!({"files": [{"id": file_id, "filename": "  "}]}),
+    );
+    assert!(v2026.get("errors").is_none(), "{v2026}");
+    assert_eq!(v2026["data"]["fileUpdate"]["files"], Value::Null);
+    assert_eq!(
+        v2026["data"]["fileUpdate"]["userErrors"][0]["code"], "INVALID_FILENAME",
+        "{v2026}"
+    );
+    assert_eq!(
+        v2026["data"]["fileUpdate"]["userErrors"][0]["field"],
+        json!(["files", "0", "filename"])
+    );
+
+    // 2027-01 FilesErrorCode contains BLANK.
+    let v2027 = run_2027_01(
+        &mut shop,
+        update_q,
+        json!({"files": [{"id": file_id, "filename": "  "}]}),
+    );
+    assert!(v2027.get("errors").is_none(), "{v2027}");
+    assert_eq!(v2027["data"]["fileUpdate"]["files"], Value::Null);
+    assert_eq!(
+        v2027["data"]["fileUpdate"]["userErrors"][0]["code"], "BLANK",
+        "{v2027}"
+    );
+}
+
+#[test]
+fn file_path_collisions_hold_across_api_versions_and_directory_entries() {
+    let mut shop = rich();
+    let dir = run_2027_01(
+        &mut shop,
+        FILE_CREATE_2027,
+        json!({"files": [{"contentType": "DIRECTORY", "filename": "logo.png"}]}),
+    );
+    assert_eq!(dir["data"]["fileCreate"]["userErrors"], json!([]), "{dir}");
+
+    // 2026-10 fileCreate at public/logo.png with RAISE_ERROR must collide with the 2027-01 Directory.
+    let collided = run(
+        &mut shop,
+        FILE_CREATE,
+        json!({"files": [{
+            "originalSource": "https://cdn.example/logo.png",
+            "filename": "logo.png",
+            "duplicateResolutionMode": "RAISE_ERROR",
+        }]}),
+    );
+    assert!(collided.get("errors").is_none(), "{collided}");
+    assert_eq!(collided["data"]["fileCreate"]["files"], Value::Null);
+    assert_eq!(
+        collided["data"]["fileCreate"]["userErrors"][0]["code"], "FILENAME_ALREADY_EXISTS",
+        "{collided}"
+    );
+
+    // 2026-10 fileUpdate renaming another file onto public/logo.png must also collide.
+    let other = run(
+        &mut shop,
+        FILE_CREATE,
+        json!({"files": [{"originalSource": "https://cdn.example/other.png", "filename": "other.png"}]}),
+    );
+    let other_id = other["data"]["fileCreate"]["files"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rename = run(
+        &mut shop,
+        "mutation($files: [FileUpdateInput!]!) { fileUpdate(files: $files) { files { id } userErrors { field code } } }",
+        json!({"files": [{"id": other_id, "filename": "logo.png"}]}),
+    );
+    assert!(rename.get("errors").is_none(), "{rename}");
+    assert_eq!(rename["data"]["fileUpdate"]["files"], Value::Null);
+    assert_eq!(
+        rename["data"]["fileUpdate"]["userErrors"][0]["code"], "FILENAME_ALREADY_EXISTS",
+        "{rename}"
+    );
+}
+
+#[test]
+fn replace_across_file_types_is_rejected_without_creating_duplicate_paths() {
+    let mut shop = rich();
+    let created = run_2027_01(
+        &mut shop,
+        FILE_CREATE_2027,
+        json!({"files": [{
+            "contentType": "FILE",
+            "originalSource": "https://cdn.example/r.png",
+            "filename": "r.png",
+        }]}),
+    );
+    assert_eq!(
+        created["data"]["fileCreate"]["userErrors"],
+        json!([]),
+        "{created}"
+    );
+    assert_eq!(
+        created["data"]["fileCreate"]["files"][0]["__typename"],
+        "GenericFile"
+    );
+    let orig_id = created["data"]["fileCreate"]["files"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let count_matching = |shop: &mut ShopState| -> u64 {
+        run_2027_01(
+            shop,
+            "{ filesCount(query: \"filename:r.png\") { count } }",
+            Value::Null,
+        )["data"]["filesCount"]["count"]
+            .as_u64()
+            .unwrap()
+    };
+    let count_total = |shop: &mut ShopState| -> u64 {
+        run_2027_01(shop, "{ filesCount { count } }", Value::Null)["data"]["filesCount"]["count"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(count_matching(&mut shop), 1);
+    let total_before = count_total(&mut shop);
+
+    // Attempting to REPLACE GenericFile `r.png` with a MediaImage `r.png` must fail cleanly.
+    let cross_type = run_2027_01(
+        &mut shop,
+        FILE_CREATE_2027,
+        json!({"files": [{
+            "contentType": "IMAGE",
+            "originalSource": "https://cdn.example/v2/r.png",
+            "filename": "r.png",
+            "duplicateResolutionMode": "REPLACE",
+        }]}),
+    );
+    assert!(cross_type.get("errors").is_none(), "{cross_type}");
+    assert_eq!(cross_type["data"]["fileCreate"]["files"], Value::Null);
+    assert_eq!(
+        cross_type["data"]["fileCreate"]["userErrors"][0]["code"], "FILENAME_ALREADY_EXISTS",
+        "{cross_type}"
+    );
+    assert_eq!(count_matching(&mut shop), 1);
+    assert_eq!(count_total(&mut shop), total_before);
+
+    // Same-type REPLACE still updates in place, keeping the original ID and count at 1.
+    let same_type = run_2027_01(
+        &mut shop,
+        FILE_CREATE_2027,
+        json!({"files": [{
+            "contentType": "FILE",
+            "originalSource": "https://cdn.example/v2/r.png",
+            "filename": "r.png",
+            "duplicateResolutionMode": "REPLACE",
+        }]}),
+    );
+    assert_eq!(
+        same_type["data"]["fileCreate"]["userErrors"],
+        json!([]),
+        "{same_type}"
+    );
+    assert_eq!(
+        same_type["data"]["fileCreate"]["files"][0]["id"],
+        json!(orig_id)
+    );
+    assert_eq!(
+        same_type["data"]["fileCreate"]["files"][0]["url"],
+        "https://cdn.example/v2/r.png"
+    );
+    assert_eq!(count_matching(&mut shop), 1);
+    assert_eq!(count_total(&mut shop), total_before);
+}
