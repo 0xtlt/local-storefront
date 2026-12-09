@@ -787,8 +787,17 @@ fn duplicate(
                     item_input.insert(name.into(), value.clone());
                 }
             }
-            if let Some(weight) = item.get("measurement").and_then(|m| m.get("weight")) {
-                item_input.insert("measurement".into(), json!({"weight": weight}));
+            if let Some(measurement) = item.get("measurement").and_then(Value::as_object) {
+                let mut copied = Map::new();
+                if let Some(weight) = measurement.get("weight") {
+                    copied.insert("weight".into(), weight.clone());
+                }
+                if let Some(packed) = measurement.get(records::PACKED_DIMENSIONS_KEY) {
+                    copied.insert("packedDimensions".into(), packed.clone());
+                }
+                if !copied.is_empty() {
+                    item_input.insert("measurement".into(), Value::Object(copied));
+                }
             }
             input.insert("inventoryItem".into(), Value::Object(item_input));
         }

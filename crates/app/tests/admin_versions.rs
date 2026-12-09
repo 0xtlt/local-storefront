@@ -102,14 +102,11 @@ fn a_field_or_a_mutation_of_one_version_is_refused_in_the_other_as_shopify_refus
     let new = query(&api, NEW, dimensions);
     assert!(new.get("errors").is_none(), "{new}");
     let measurement = &new["data"]["productVariants"]["nodes"][0]["inventoryItem"]["measurement"];
-    assert_eq!(measurement["packedDimensions"]["length"], json!(0.0));
-    // lsf has no dimensions to give: the default says so.
-    assert!(
-        new["extensions"]["lsf"]["defaultedFields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("InventoryItemMeasurement.packedDimensions"))
+    assert_eq!(
+        measurement["packedDimensions"],
+        json!({"length": 0.0, "width": 0.0, "height": 0.0, "unit": "CENTIMETERS"})
     );
+    assert!(new["extensions"].get("lsf").is_none(), "{new}");
     assert_eq!(
         refused(&query(&api, OLD, dimensions)),
         (

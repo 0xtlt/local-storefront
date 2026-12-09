@@ -948,10 +948,19 @@ fn destination(input: &Value, previous: Option<&Value>) -> Value {
         }
         let remove = countries.get("remove").and_then(Value::as_array);
         list.retain(|country| !remove.into_iter().flatten().any(|gone| gone == country));
+        let include_rest_of_world = countries
+            .get("includeRestOfWorld")
+            .and_then(Value::as_bool)
+            .or_else(|| {
+                previous
+                    .and_then(|previous| previous.get("includeRestOfWorld"))
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(false);
         return json!({
             "__typename": "DiscountCountries",
             "countries": list,
-            "includeRestOfWorld": countries.get("includeRestOfWorld").and_then(Value::as_bool).unwrap_or(false),
+            "includeRestOfWorld": include_rest_of_world,
         });
     }
     previous
@@ -1607,12 +1616,37 @@ fn answer(state: &ShopState, kind: &Kind, node: Option<&str>) -> Value {
     json!({ kind.payload_field: value })
 }
 
+/// Starting in API version `2027-01`, setting `DiscountCountriesInput.includeRestOfWorld` to
+/// `true` returns a `BAD_REQUEST` error. `false` and `null` remain accepted.
+fn check_rest_of_world(
+    mutation: &Mutation<'_>,
+    kind: &Kind,
+    input: &Map<String, Value>,
+) -> Result<(), FieldError> {
+    if kind.family == Family::FreeShipping
+        && mutation.version().since("2027-01")
+        && input
+            .get("destination")
+            .and_then(|destination| destination.get("countries"))
+            .and_then(|countries| countries.get("includeRestOfWorld"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        return Err(FieldError::new(
+            "includeRestOfWorld is no longer supported. Specify the applicable country codes explicitly.",
+        )
+        .with_code("BAD_REQUEST"));
+    }
+    Ok(())
+}
+
 fn create(
     mutation: &mut Mutation<'_>,
     ctx: &FieldContext<'_>,
     kind: &Kind,
 ) -> Result<Value, FieldError> {
     let input = ctx.arg_object_or_default(kind.input);
+    check_rest_of_world(mutation, kind, &input)?;
     let state = mutation.state();
     let mut errors = Vec::new();
     check_common(state, kind, &input, None, &mut errors);
@@ -1687,6 +1721,7 @@ fn update(
 ) -> Result<Value, FieldError> {
     let id = ctx.arg_str("id").unwrap_or_default();
     let input = ctx.arg_object_or_default(kind.input);
+    check_rest_of_world(mutation, kind, &input)?;
     let state = mutation.state();
     let node = node_of(state, id, &[kind.node_type()]).filter(|node| {
         state
@@ -2111,4 +2146,395 @@ fn redeem_codes_delete(
     }
     let job = done_job(state, ctx.field_name());
     Ok(payload(json!({"job": job}), &[]))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use crate::admin::domains::app::code_discounts::{Buyer, for_checkout};
+    use crate::admin::domains::test_support::{demo, topics};
+    use crate::admin::graphql::{self, Request};
+    use crate::admin::resolve::{Registry, ShopResolver};
+    use crate::admin::state::ShopState;
+    use crate::admin::version::ApiVersion;
+    use crate::checkout::CodeDiscountEffect;
+
+    const OLD: &str = "2026-10";
+    const NEW: &str = "2027-01";
+    const REST_OF_WORLD_ERROR: &str = "includeRestOfWorld is no longer supported. Specify the applicable country codes explicitly.";
+
+    fn run_version(shop: &mut ShopState, version: &str, query: &str, variables: Value) -> Value {
+        let version = ApiVersion::get(version).unwrap();
+        let mut resolver = ShopResolver::new(shop, Registry::standard()).with_version(version);
+        let mut answer = graphql::run(
+            version.schema(),
+            &mut resolver,
+            &Request::new(query).with_variables(variables),
+            None,
+        );
+        answer.extensions.extend(resolver.extensions());
+        answer.extensions.remove("cost");
+        answer.to_json()
+    }
+
+    fn assert_bad_request(answer: &Value, field: &str) {
+        assert_eq!(answer["data"][field], Value::Null, "{answer}");
+        let error = &answer["errors"][0];
+        assert_eq!(error["message"], json!(REST_OF_WORLD_ERROR), "{answer}");
+        assert_eq!(
+            error["extensions"]["code"],
+            json!("BAD_REQUEST"),
+            "{answer}"
+        );
+    }
+
+    #[test]
+    fn include_rest_of_world_true_is_accepted_in_2026_10_and_rejected_with_bad_request_in_2027_01()
+    {
+        let mut shop = demo();
+
+        let auto_create = r#"mutation($input: DiscountAutomaticFreeShippingInput!) {
+            discountAutomaticFreeShippingCreate(freeShippingAutomaticDiscount: $input) {
+                automaticDiscountNode {
+                    id
+                    automaticDiscount {
+                        ... on DiscountAutomaticFreeShipping {
+                            destinationSelection {
+                                ... on DiscountCountries { countries includeRestOfWorld }
+                            }
+                        }
+                    }
+                }
+                userErrors { field message code }
+            }
+        }"#;
+        let auto_update = r#"mutation($id: ID!, $input: DiscountAutomaticFreeShippingInput!) {
+            discountAutomaticFreeShippingUpdate(id: $id, freeShippingAutomaticDiscount: $input) {
+                automaticDiscountNode {
+                    id
+                    automaticDiscount {
+                        ... on DiscountAutomaticFreeShipping {
+                            destinationSelection {
+                                ... on DiscountCountries { countries includeRestOfWorld }
+                            }
+                        }
+                    }
+                }
+                userErrors { field message code }
+            }
+        }"#;
+        let code_create = r#"mutation($input: DiscountCodeFreeShippingInput!) {
+            discountCodeFreeShippingCreate(freeShippingCodeDiscount: $input) {
+                codeDiscountNode {
+                    id
+                    codeDiscount {
+                        ... on DiscountCodeFreeShipping {
+                            destinationSelection {
+                                ... on DiscountCountries { countries includeRestOfWorld }
+                            }
+                        }
+                    }
+                }
+                userErrors { field message code }
+            }
+        }"#;
+        let code_update = r#"mutation($id: ID!, $input: DiscountCodeFreeShippingInput!) {
+            discountCodeFreeShippingUpdate(id: $id, freeShippingCodeDiscount: $input) {
+                codeDiscountNode {
+                    id
+                    codeDiscount {
+                        ... on DiscountCodeFreeShipping {
+                            destinationSelection {
+                                ... on DiscountCountries { countries includeRestOfWorld }
+                            }
+                        }
+                    }
+                }
+                userErrors { field message code }
+            }
+        }"#;
+
+        // 2026-10: `includeRestOfWorld: true` succeeds on both automatic and code create/update.
+        let auto_old = run_version(
+            &mut shop,
+            OLD,
+            auto_create,
+            json!({"input": {
+                "title": "Auto ROW 2026-10",
+                "destination": {"countries": {"add": ["US"], "includeRestOfWorld": true}},
+            }}),
+        );
+        assert!(auto_old.get("errors").is_none(), "{auto_old}");
+        let auto_payload = &auto_old["data"]["discountAutomaticFreeShippingCreate"];
+        assert_eq!(auto_payload["userErrors"], json!([]), "{auto_old}");
+        let auto_id = auto_payload["automaticDiscountNode"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            auto_payload["automaticDiscountNode"]["automaticDiscount"]["destinationSelection"],
+            json!({"countries": ["US"], "includeRestOfWorld": true})
+        );
+
+        let code_old = run_version(
+            &mut shop,
+            OLD,
+            code_create,
+            json!({"input": {
+                "title": "Code ROW 2026-10",
+                "code": "ROW2026",
+                "destination": {"countries": {"add": ["US"], "includeRestOfWorld": true}},
+            }}),
+        );
+        assert!(code_old.get("errors").is_none(), "{code_old}");
+        let code_payload = &code_old["data"]["discountCodeFreeShippingCreate"];
+        assert_eq!(code_payload["userErrors"], json!([]), "{code_old}");
+        let code_id = code_payload["codeDiscountNode"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            code_payload["codeDiscountNode"]["codeDiscount"]["destinationSelection"],
+            json!({"countries": ["US"], "includeRestOfWorld": true})
+        );
+        // Checkout treats the 2026-10 `includeRestOfWorld: true` code discount as applying to all countries.
+        let configured = for_checkout(&shop, &Buyer::default());
+        let row_discount = configured
+            .iter()
+            .find(|discount| discount.codes.iter().any(|code| code == "ROW2026"))
+            .expect("ROW2026 discount exists");
+        assert_eq!(
+            row_discount.effect,
+            CodeDiscountEffect::FreeShipping {
+                maximum_price: None,
+                countries: None,
+            }
+        );
+
+        // Updating in 2026-10 with `includeRestOfWorld: true` also continues to succeed.
+        let auto_old_upd = run_version(
+            &mut shop,
+            OLD,
+            auto_update,
+            json!({
+                "id": auto_id,
+                "input": {"destination": {"countries": {"add": ["CA"], "includeRestOfWorld": true}}},
+            }),
+        );
+        assert!(auto_old_upd.get("errors").is_none(), "{auto_old_upd}");
+        assert_eq!(
+            auto_old_upd["data"]["discountAutomaticFreeShippingUpdate"]["automaticDiscountNode"]["automaticDiscount"]
+                ["destinationSelection"],
+            json!({"countries": ["US", "CA"], "includeRestOfWorld": true})
+        );
+        topics(&mut shop);
+
+        // 2027-01: `includeRestOfWorld: true` fails with `BAD_REQUEST` on all four mutations
+        // (variables and literals), leaving state and events untouched.
+        let auto_before = shop.get(&auto_id).cloned();
+        let code_before = shop.get(&code_id).cloned();
+        let count_before = shop.count("DiscountAutomaticNode") + shop.count("DiscountCodeNode");
+
+        let auto_new_fail = run_version(
+            &mut shop,
+            NEW,
+            auto_create,
+            json!({"input": {
+                "title": "Auto ROW 2027-01",
+                "destination": {"countries": {"add": ["US"], "includeRestOfWorld": true}},
+            }}),
+        );
+        assert_bad_request(&auto_new_fail, "discountAutomaticFreeShippingCreate");
+
+        let auto_new_literal_fail = run_version(
+            &mut shop,
+            NEW,
+            r#"mutation {
+                discountAutomaticFreeShippingCreate(freeShippingAutomaticDiscount: {
+                    title: "Auto ROW literal",
+                    destination: {countries: {add: [US], includeRestOfWorld: true}}
+                }) { automaticDiscountNode { id } userErrors { message } }
+            }"#,
+            Value::Null,
+        );
+        assert_bad_request(
+            &auto_new_literal_fail,
+            "discountAutomaticFreeShippingCreate",
+        );
+
+        let auto_upd_fail = run_version(
+            &mut shop,
+            NEW,
+            auto_update,
+            json!({
+                "id": auto_id,
+                "input": {"destination": {"countries": {"add": ["FR"], "includeRestOfWorld": true}}},
+            }),
+        );
+        assert_bad_request(&auto_upd_fail, "discountAutomaticFreeShippingUpdate");
+
+        let code_new_fail = run_version(
+            &mut shop,
+            NEW,
+            code_create,
+            json!({"input": {
+                "title": "Code ROW 2027-01",
+                "code": "ROW2027",
+                "destination": {"countries": {"add": ["US"], "includeRestOfWorld": true}},
+            }}),
+        );
+        assert_bad_request(&code_new_fail, "discountCodeFreeShippingCreate");
+
+        let code_upd_fail = run_version(
+            &mut shop,
+            NEW,
+            code_update,
+            json!({
+                "id": code_id,
+                "input": {"destination": {"countries": {"add": ["FR"], "includeRestOfWorld": true}}},
+            }),
+        );
+        assert_bad_request(&code_upd_fail, "discountCodeFreeShippingUpdate");
+
+        assert!(topics(&mut shop).is_empty());
+        assert_eq!(shop.get(&auto_id), auto_before.as_ref());
+        assert_eq!(shop.get(&code_id), code_before.as_ref());
+        assert_eq!(
+            shop.count("DiscountAutomaticNode") + shop.count("DiscountCodeNode"),
+            count_before
+        );
+
+        // 2027-01: `false`, `null`, and omitted remain accepted on create and update.
+        for (suffix, destination_input) in [
+            (
+                "FALSE",
+                json!({"countries": {"add": ["US", "CA"], "includeRestOfWorld": false}}),
+            ),
+            (
+                "NULL",
+                json!({"countries": {"add": ["US", "DE"], "includeRestOfWorld": null}}),
+            ),
+            ("OMIT", json!({"countries": {"add": ["US", "JP"]}})),
+        ] {
+            let auto_ok = run_version(
+                &mut shop,
+                NEW,
+                auto_create,
+                json!({"input": {
+                    "title": format!("Auto {suffix}"),
+                    "destination": destination_input,
+                }}),
+            );
+            assert!(auto_ok.get("errors").is_none(), "{auto_ok}");
+            assert_eq!(
+                auto_ok["data"]["discountAutomaticFreeShippingCreate"]["userErrors"],
+                json!([])
+            );
+            assert_eq!(
+                auto_ok["data"]["discountAutomaticFreeShippingCreate"]["automaticDiscountNode"]["automaticDiscount"]
+                    ["destinationSelection"]["includeRestOfWorld"],
+                json!(false)
+            );
+
+            let code_ok = run_version(
+                &mut shop,
+                NEW,
+                code_create,
+                json!({"input": {
+                    "title": format!("Code {suffix}"),
+                    "code": format!("SHIP{suffix}"),
+                    "destination": destination_input,
+                }}),
+            );
+            assert!(code_ok.get("errors").is_none(), "{code_ok}");
+            assert_eq!(
+                code_ok["data"]["discountCodeFreeShippingCreate"]["userErrors"],
+                json!([])
+            );
+            assert_eq!(
+                code_ok["data"]["discountCodeFreeShippingCreate"]["codeDiscountNode"]["codeDiscount"]
+                    ["destinationSelection"]["includeRestOfWorld"],
+                json!(false)
+            );
+        }
+
+        // In 2027-01, passing `includeRestOfWorld: null` on update is a no-op (keeps `true`),
+        // while passing `false` clears it to `false`.
+        let code_null_upd = run_version(
+            &mut shop,
+            NEW,
+            code_update,
+            json!({
+                "id": code_id,
+                "input": {"destination": {"countries": {"add": ["CA"], "includeRestOfWorld": null}}},
+            }),
+        );
+        assert!(code_null_upd.get("errors").is_none(), "{code_null_upd}");
+        assert_eq!(
+            code_null_upd["data"]["discountCodeFreeShippingUpdate"]["codeDiscountNode"]["codeDiscount"]
+                ["destinationSelection"],
+            json!({"countries": ["US", "CA"], "includeRestOfWorld": true})
+        );
+
+        let code_false_upd = run_version(
+            &mut shop,
+            NEW,
+            code_update,
+            json!({
+                "id": code_id,
+                "input": {"destination": {"countries": {"add": ["GB"], "includeRestOfWorld": false}}},
+            }),
+        );
+        assert!(code_false_upd.get("errors").is_none(), "{code_false_upd}");
+        assert_eq!(
+            code_false_upd["data"]["discountCodeFreeShippingUpdate"]["codeDiscountNode"]["codeDiscount"]
+                ["destinationSelection"],
+            json!({"countries": ["US", "CA", "GB"], "includeRestOfWorld": false})
+        );
+        let configured = for_checkout(&shop, &Buyer::default());
+        let narrowed = configured
+            .iter()
+            .find(|discount| discount.codes.iter().any(|code| code == "ROW2026"))
+            .expect("ROW2026 discount exists");
+        assert_eq!(
+            narrowed.effect,
+            CodeDiscountEffect::FreeShipping {
+                maximum_price: None,
+                countries: Some(vec!["US".into(), "CA".into(), "GB".into()]),
+            }
+        );
+
+        let auto_null_upd = run_version(
+            &mut shop,
+            NEW,
+            auto_update,
+            json!({
+                "id": auto_id,
+                "input": {"destination": {"countries": {"add": ["DE"], "includeRestOfWorld": null}}},
+            }),
+        );
+        assert!(auto_null_upd.get("errors").is_none(), "{auto_null_upd}");
+        assert_eq!(
+            auto_null_upd["data"]["discountAutomaticFreeShippingUpdate"]["automaticDiscountNode"]["automaticDiscount"]
+                ["destinationSelection"],
+            json!({"countries": ["US", "CA", "DE"], "includeRestOfWorld": true})
+        );
+
+        let auto_false_upd = run_version(
+            &mut shop,
+            NEW,
+            auto_update,
+            json!({
+                "id": auto_id,
+                "input": {"destination": {"countries": {"includeRestOfWorld": false}}},
+            }),
+        );
+        assert!(auto_false_upd.get("errors").is_none(), "{auto_false_upd}");
+        assert_eq!(
+            auto_false_upd["data"]["discountAutomaticFreeShippingUpdate"]["automaticDiscountNode"]
+                ["automaticDiscount"]["destinationSelection"],
+            json!({"countries": ["US", "CA", "DE"], "includeRestOfWorld": false})
+        );
+    }
 }
