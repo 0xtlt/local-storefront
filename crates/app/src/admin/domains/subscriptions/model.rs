@@ -1275,6 +1275,53 @@ pub fn check_committable(record: &Record, path: &[&str], errors: &mut Vec<UserEr
     }
 }
 
+/// Whether a selling plan allows store credit on recurring billing attempts.
+///
+/// Fixed selling plans and unknown selling plan IDs count as store credit off (`false`).
+pub fn selling_plan_allows_store_credit(state: &ShopState, plan_id: &str) -> bool {
+    let Some(plan) = state.get_of(plan_id, "SellingPlan") else {
+        return false;
+    };
+    plan.pointer("/billingPolicy/__typename")
+        .and_then(Value::as_str)
+        == Some("SellingPlanRecurringBillingPolicy")
+        && plan
+            .pointer("/billingPolicy/lsfPaymentConfiguration/allowStoreCredit")
+            .and_then(Value::as_bool)
+            == Some(true)
+}
+
+/// Checks whether `allowStoreCredit: true` is permitted by every line's selling plan.
+///
+/// A line without a selling plan does not block store credit. If any line has a selling plan
+/// that does not allow store credit, pushes an `INVALID` error at `field`.
+pub fn check_store_credit(
+    state: &ShopState,
+    record: &Record,
+    field: &[&str],
+    errors: &mut Vec<UserError>,
+) {
+    if record
+        .get("lsfPaymentConfiguration")
+        .and_then(|config| config.get("allowStoreCredit"))
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        return;
+    }
+    let blocked = array(record, "lines").iter().any(|line| {
+        line.get("sellingPlanId")
+            .and_then(Value::as_str)
+            .is_some_and(|plan_id| !selling_plan_allows_store_credit(state, plan_id))
+    });
+    if blocked {
+        errors.push(invalid_error(
+            field,
+            "Store credit is not allowed because a line's selling plan does not allow store credit",
+        ));
+    }
+}
+
 /// The note of an input, checked (`INVALID_NOTE_LENGTH`).
 pub fn check_note(input: &Map<String, Value>, path: &[&str], errors: &mut Vec<UserError>) {
     if text(input, "note").is_some_and(|note| note.chars().count() > MAX_NOTE) {
@@ -1421,6 +1468,16 @@ pub fn apply_draft_input(
                 "INVALID_BILLING_DATE",
             )),
         }
+    }
+    if let Some(allow) = input
+        .get("paymentConfiguration")
+        .and_then(|config| config.get("allowStoreCredit"))
+        .and_then(Value::as_bool)
+    {
+        record.insert(
+            "lsfPaymentConfiguration".into(),
+            json!({"allowStoreCredit": allow}),
+        );
     }
     if let Some(status) = input.get("status").filter(|value| !value.is_null()) {
         record.insert("status".into(), status.clone());

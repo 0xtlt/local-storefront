@@ -149,6 +149,10 @@ pub fn contracts_from_order(
             .unwrap_or(Value::Null);
         let interval = billing.get("interval").cloned().unwrap_or(json!("MONTH"));
         let count = billing.get("intervalCount").cloned().unwrap_or(json!(1));
+        let allow_store_credit = billing
+            .pointer("/lsfPaymentConfiguration/allowStoreCredit")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let record: Record = value::object(json!({
             "status": "ACTIVE",
             "customer": customer,
@@ -174,6 +178,7 @@ pub fn contracts_from_order(
             "discounts": [],
             "customAttributes": [],
             "note": null,
+            "lsfPaymentConfiguration": {"allowStoreCredit": allow_store_credit},
             "nextBillingDate": null,
         }));
         let contract = commit_new(state, &record, Some(order));

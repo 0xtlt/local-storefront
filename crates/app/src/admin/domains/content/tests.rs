@@ -2848,3 +2848,178 @@ fn replace_across_file_types_is_rejected_without_creating_duplicate_paths() {
     assert_eq!(count_matching(&mut shop), 1);
     assert_eq!(count_total(&mut shop), total_before);
 }
+
+#[test]
+fn metaobject_definition_analytics_queryable_capability_in_2027_01() {
+    use crate::admin::domains::test_support::{demo, run_version};
+
+    let mut shop = demo();
+
+    const CREATE_DEF: &str = r#"mutation($definition: MetaobjectDefinitionCreateInput!) {
+        metaobjectDefinitionCreate(definition: $definition) {
+            metaobjectDefinition {
+                id
+                capabilities {
+                    analyticsQueryable { eligible enabled }
+                }
+            }
+            userErrors { field message code }
+        }
+    }"#;
+    const UPDATE_DEF: &str = r#"mutation($id: ID!, $definition: MetaobjectDefinitionUpdateInput!) {
+        metaobjectDefinitionUpdate(id: $id, definition: $definition) {
+            metaobjectDefinition {
+                id
+                capabilities {
+                    analyticsQueryable { eligible enabled }
+                }
+            }
+            userErrors { field message code }
+        }
+    }"#;
+
+    // 1. Eligible definition (has compatible scalar field) can enable `analyticsQueryable`.
+    let created = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE_DEF,
+        json!({
+            "definition": {
+                "type": "analytics_item",
+                "fieldDefinitions": [{"key": "label", "type": "single_line_text_field"}],
+                "capabilities": {"analyticsQueryable": {"enabled": true}}
+            }
+        }),
+    );
+    assert_eq!(
+        created["data"]["metaobjectDefinitionCreate"]["userErrors"],
+        json!([]),
+        "{created}"
+    );
+    assert_eq!(
+        created["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{created}"
+    );
+    assert_eq!(
+        created["data"]["metaobjectDefinitionCreate"]["metaobjectDefinition"]["capabilities"]["analyticsQueryable"],
+        json!({"eligible": true, "enabled": true})
+    );
+    let eligible_id = created["data"]["metaobjectDefinitionCreate"]["metaobjectDefinition"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 2. Toggle off and back on via `metaobjectDefinitionUpdate`.
+    let disabled = run_version(
+        &mut shop,
+        "2027-01",
+        UPDATE_DEF,
+        json!({
+            "id": eligible_id,
+            "definition": {"capabilities": {"analyticsQueryable": {"enabled": false}}}
+        }),
+    );
+    assert_eq!(
+        disabled["data"]["metaobjectDefinitionUpdate"]["userErrors"],
+        json!([])
+    );
+    assert_eq!(
+        disabled["data"]["metaobjectDefinitionUpdate"]["metaobjectDefinition"]["capabilities"]["analyticsQueryable"],
+        json!({"eligible": true, "enabled": false})
+    );
+
+    // 3. Ineligible definition (only `json` field) refuses `analyticsQueryable: { enabled: true }`
+    // with `CAPABILITY_NOT_ELIGIBLE`.
+    let refused_create = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE_DEF,
+        json!({
+            "definition": {
+                "type": "blob_only",
+                "fieldDefinitions": [{"key": "payload", "type": "json"}],
+                "capabilities": {"analyticsQueryable": {"enabled": true}}
+            }
+        }),
+    );
+    assert_eq!(
+        refused_create["data"]["metaobjectDefinitionCreate"]["metaobjectDefinition"],
+        Value::Null
+    );
+    assert_eq!(
+        refused_create["data"]["metaobjectDefinitionCreate"]["userErrors"][0]["code"],
+        json!("CAPABILITY_NOT_ELIGIBLE"),
+        "{refused_create}"
+    );
+
+    // 4. Creating an ineligible definition without enabling succeeds with `eligible: false, enabled: false`.
+    let ineligible = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE_DEF,
+        json!({
+            "definition": {
+                "type": "blob_only",
+                "fieldDefinitions": [{"key": "payload", "type": "json"}]
+            }
+        }),
+    );
+    assert_eq!(
+        ineligible["data"]["metaobjectDefinitionCreate"]["userErrors"],
+        json!([])
+    );
+    assert_eq!(
+        ineligible["data"]["metaobjectDefinitionCreate"]["metaobjectDefinition"]["capabilities"]["analyticsQueryable"],
+        json!({"eligible": false, "enabled": false})
+    );
+    let ineligible_id =
+        ineligible["data"]["metaobjectDefinitionCreate"]["metaobjectDefinition"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+    // 5. Updating ineligible definition to enable `analyticsQueryable` returns `CAPABILITY_NOT_ELIGIBLE`.
+    let refused_update = run_version(
+        &mut shop,
+        "2027-01",
+        UPDATE_DEF,
+        json!({
+            "id": ineligible_id,
+            "definition": {"capabilities": {"analyticsQueryable": {"enabled": true}}}
+        }),
+    );
+    assert_eq!(
+        refused_update["data"]["metaobjectDefinitionUpdate"]["metaobjectDefinition"],
+        Value::Null
+    );
+    assert_eq!(
+        refused_update["data"]["metaobjectDefinitionUpdate"]["userErrors"][0]["code"],
+        json!("CAPABILITY_NOT_ELIGIBLE"),
+        "{refused_update}"
+    );
+
+    // 6. Adding an eligible field while enabling succeeds.
+    let now_eligible = run_version(
+        &mut shop,
+        "2027-01",
+        UPDATE_DEF,
+        json!({
+            "id": ineligible_id,
+            "definition": {
+                "fieldDefinitions": [{"create": {"key": "score", "type": "number_integer"}}],
+                "capabilities": {"analyticsQueryable": {"enabled": true}}
+            }
+        }),
+    );
+    assert_eq!(
+        now_eligible["data"]["metaobjectDefinitionUpdate"]["userErrors"],
+        json!([]),
+        "{now_eligible}"
+    );
+    assert_eq!(
+        now_eligible["data"]["metaobjectDefinitionUpdate"]["metaobjectDefinition"]["capabilities"]
+            ["analyticsQueryable"],
+        json!({"eligible": true, "enabled": true})
+    );
+}

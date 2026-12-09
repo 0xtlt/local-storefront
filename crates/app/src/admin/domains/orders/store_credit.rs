@@ -36,9 +36,9 @@ use serde_json::{Map, Value, json};
 use super::model::{self, text};
 use crate::admin::domains::app::CHANGED;
 use crate::admin::domains::catalog::gids;
-use crate::admin::graphql::{FieldContext, FieldError};
+use crate::admin::graphql::{FieldContext, FieldError, Output};
 use crate::admin::outbox::{self, Entry};
-use crate::admin::resolve::{Mutation, Registry, UserError, payload};
+use crate::admin::resolve::{Mutation, Obj, Registry, ShopResolver, UserError, payload};
 use crate::admin::search::SearchValue;
 use crate::admin::state::{Record, ShopState, value};
 
@@ -76,6 +76,30 @@ pub fn register(registry: &mut Registry) {
                 Some(vec![SearchValue::Keyword(kind.into())])
             },
         );
+    for tx_type in [
+        "StoreCreditAccountCreditTransaction",
+        "StoreCreditAccountDebitTransaction",
+        "StoreCreditAccountDebitRevertTransaction",
+        "StoreCreditAccountExpirationTransaction",
+    ] {
+        registry.field(tx_type, "note", transaction_note);
+    }
+}
+
+/// `StoreCreditAccountTransaction.note`: reads `lsfNote` without defaulting when absent.
+fn transaction_note(
+    r: &ShopResolver<'_>,
+    _ctx: &FieldContext<'_>,
+    object: &Obj,
+) -> Result<Output<Obj>, FieldError> {
+    match r
+        .map_of(object)
+        .and_then(|record| record.get("lsfNote").or_else(|| record.get("note")))
+        .and_then(Value::as_str)
+    {
+        Some(note) => Ok(Output::value(note)),
+        None => Ok(Output::Null),
+    }
 }
 
 /// The gateway of a payment or a refund in store credit.
@@ -83,6 +107,11 @@ pub const GATEWAY: &str = "shopify_store_credit";
 
 /// The balance an account may not reach, in cents of its currency.
 const CREDIT_LIMIT: i64 = 10_000_000;
+
+/// Maximum length of a merchant note on a store credit transaction (`NOTE_TOO_LONG`).
+const MAX_NOTE_LENGTH: usize = 5000;
+
+const NOTE_TOO_LONG_MESSAGE: &str = "The note exceeds the maximum length of 5000 characters";
 
 const NOT_ENOUGH: &str =
     "The store credit account does not have sufficient funds to satisfy the request";
@@ -191,6 +220,7 @@ pub fn credit(
     expires_at: Option<&str>,
     event: &str,
     origin: Option<&str>,
+    note: Option<&str>,
 ) -> String {
     let currency = state
         .get(account)
@@ -209,6 +239,7 @@ pub fn credit(
         "expiresAt": expires_at,
         "event": event,
         "origin": origin,
+        "lsfNote": note,
         "createdAt": state.timestamp(),
     })));
     add_to_account(state, account, json!(id), after);
@@ -259,6 +290,7 @@ pub fn debit(
     amount: i64,
     event: &str,
     origin: Option<&str>,
+    note: Option<&str>,
 ) -> Option<String> {
     let before = balance(state, account);
     if amount > before {
@@ -292,6 +324,7 @@ pub fn debit(
         "balanceAfterTransaction": value::money_v2(before - amount, &currency),
         "event": event,
         "origin": origin,
+        "lsfNote": note,
         "createdAt": state.timestamp(),
     })));
     add_to_account(state, account, json!(id), before - amount);
@@ -341,6 +374,7 @@ pub fn tick(state: &mut ShopState) {
             "creditTransaction": credit,
             "event": "ADJUSTMENT",
             "origin": null,
+            "lsfNote": null,
             "createdAt": at,
         });
         add_to_account(state, &account, expiration, after);
@@ -384,7 +418,15 @@ pub fn pay(state: &mut ShopState, order: &str, transaction: &str, amount: i64) -
     let Some(account) = order_account(state, order, false) else {
         return false;
     };
-    debit(state, &account, amount, "ORDER_PAYMENT", Some(transaction)).is_some()
+    debit(
+        state,
+        &account,
+        amount,
+        "ORDER_PAYMENT",
+        Some(transaction),
+        None,
+    )
+    .is_some()
 }
 
 /// Credits the customer's account with a refund of an order (`ORDER_REFUND`, or
@@ -405,6 +447,7 @@ pub fn refund(
             expires_at,
             event,
             Some(transaction),
+            None,
         );
     }
 }
@@ -494,6 +537,14 @@ fn credit_mutation(
             "NEGATIVE_OR_ZERO_AMOUNT",
         );
     }
+    let note = input.get("note").and_then(Value::as_str);
+    if note.is_some_and(|text| text.chars().count() > MAX_NOTE_LENGTH) {
+        return failed(
+            &["creditInput", "note"],
+            NOTE_TOO_LONG_MESSAGE,
+            "NOTE_TOO_LONG",
+        );
+    }
     let expires_at = match input.get("expiresAt").filter(|value| !value.is_null()) {
         None => None,
         Some(at) => match future_date(mutation.state(), at) {
@@ -553,6 +604,7 @@ fn credit_mutation(
         expires_at.as_deref(),
         "ADJUSTMENT",
         None,
+        note,
     );
     if notify && let Some(email) = email {
         let shop = state
@@ -601,6 +653,14 @@ fn debit_mutation(
             "NEGATIVE_OR_ZERO_AMOUNT",
         );
     }
+    let note = input.get("note").and_then(Value::as_str);
+    if note.is_some_and(|text| text.chars().count() > MAX_NOTE_LENGTH) {
+        return failed(
+            &["debitInput", "note"],
+            NOTE_TOO_LONG_MESSAGE,
+            "NOTE_TOO_LONG",
+        );
+    }
     let account = match account_of(mutation.state_mut(), &id, &currency, false) {
         Ok(account) => account,
         Err(_) => {
@@ -620,7 +680,7 @@ fn debit_mutation(
         );
     }
     let state = mutation.state_mut();
-    match debit(state, &account, amount, "ADJUSTMENT", None) {
+    match debit(state, &account, amount, "ADJUSTMENT", None, note) {
         Some(transaction) => Ok(payload(
             json!({"storeCreditAccountTransaction": transaction}),
             &[],

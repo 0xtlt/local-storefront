@@ -355,6 +355,19 @@ fn plan_record(
     }
     if let Some(policy) = plan.get("billingPolicy").and_then(Value::as_object) {
         if let Some(recurring) = policy.get("recurring").and_then(Value::as_object) {
+            let allow_store_credit = recurring
+                .get("paymentConfiguration")
+                .and_then(|config| config.get("allowStoreCredit"))
+                .and_then(Value::as_bool)
+                .or_else(|| {
+                    record
+                        .get("billingPolicy")
+                        .and_then(|existing| {
+                            existing.pointer("/lsfPaymentConfiguration/allowStoreCredit")
+                        })
+                        .and_then(Value::as_bool)
+                })
+                .unwrap_or(false);
             record.insert(
                 "billingPolicy".into(),
                 json!({
@@ -364,6 +377,7 @@ fn plan_record(
                     "anchors": anchors(recurring),
                     "minCycles": recurring.get("minCycles"),
                     "maxCycles": recurring.get("maxCycles"),
+                    "lsfPaymentConfiguration": {"allowStoreCredit": allow_store_credit},
                     "createdAt": now,
                 }),
             );

@@ -598,3 +598,131 @@ fn the_queries_of_the_platform_answer_every_main_field_without_a_default() {
         answer["extensions"]
     );
 }
+
+#[test]
+fn rollout_change_apply_result_is_null_before_apply_and_populated_after_in_2027_01() {
+    use crate::admin::domains::test_support::run_version;
+    use crate::admin::state::value;
+
+    let mut shop = shop();
+    let rollout_id = "gid://shopify/Rollout/9001";
+    let theme_change_id = "gid://shopify/RolloutThemePublishChange/1";
+    let discount_change_id = "gid://shopify/RolloutDiscountActivateChange/2";
+    let catalog_change_id = "gid://shopify/RolloutCatalogActivateChange/3";
+    let now = shop.timestamp();
+
+    // 1. Before first apply: changes have no `applyResult` stored -> reads as `null` without defaulting.
+    shop.insert(value::object(json!({
+        "__typename": "Rollout",
+        "id": rollout_id,
+        "name": "Holiday launch",
+        "status": "DRAFT",
+        "trafficAllocation": 50,
+        "effectiveTrafficAllocation": 50.0,
+        "schedule": null,
+        "startedAt": null,
+        "concludedAt": null,
+        "archivedAt": null,
+        "createdAt": now,
+        "updatedAt": now,
+        "treatments": [{
+            "__typename": "RolloutTreatment",
+            "id": "gid://shopify/RolloutTreatment/1",
+            "split": 100,
+            "changes": [
+                {"__typename": "RolloutThemePublishChange", "id": theme_change_id},
+                {"__typename": "RolloutDiscountActivateChange", "id": discount_change_id},
+                {"__typename": "RolloutCatalogActivateChange", "id": catalog_change_id},
+            ],
+        }],
+    })));
+
+    const QUERY: &str = r#"query($id: ID!) {
+        rollout(id: $id) {
+            id
+            treatments {
+                changes(first: 10) {
+                    nodes {
+                        __typename
+                        id
+                        applyResult {
+                            status
+                            completedAt
+                            errorCode
+                        }
+                    }
+                }
+            }
+        }
+    }"#;
+
+    let before = run_version(&mut shop, "2027-01", QUERY, json!({"id": rollout_id}));
+    assert!(before.get("errors").is_none(), "{before}");
+    assert_eq!(
+        before["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{before}"
+    );
+    let nodes = &before["data"]["rollout"]["treatments"][0]["changes"]["nodes"];
+    assert_eq!(nodes[0]["applyResult"], Value::Null);
+    assert_eq!(nodes[1]["applyResult"], Value::Null);
+    assert_eq!(nodes[2]["applyResult"], Value::Null);
+
+    // 2. After apply: `SUCCESS`, `FAILURE` with `errorCode`, and `IN_PROGRESS` (no `completedAt`
+    //    or `errorCode`) all resolve cleanly without defaulting.
+    let completed_at = "2026-12-01T15:30:00Z";
+    shop.get_mut(rollout_id).unwrap().insert(
+        "treatments".into(),
+        json!([{
+            "__typename": "RolloutTreatment",
+            "id": "gid://shopify/RolloutTreatment/1",
+            "split": 100,
+            "changes": [
+                {
+                    "__typename": "RolloutThemePublishChange",
+                    "id": theme_change_id,
+                    "applyResult": {"status": "SUCCESS", "completedAt": completed_at},
+                },
+                {
+                    "__typename": "RolloutDiscountActivateChange",
+                    "id": discount_change_id,
+                    "applyResult": {
+                        "status": "FAILURE",
+                        "completedAt": completed_at,
+                        "errorCode": "RESOURCE_NOT_FOUND",
+                    },
+                },
+                {
+                    "__typename": "RolloutCatalogActivateChange",
+                    "id": catalog_change_id,
+                    "applyResult": {
+                        "status": "IN_PROGRESS",
+                        "completedAt": completed_at,
+                        "errorCode": "INTERNAL_ERROR",
+                    },
+                },
+            ],
+        }]),
+    );
+
+    let after = run_version(&mut shop, "2027-01", QUERY, json!({"id": rollout_id}));
+    assert!(after.get("errors").is_none(), "{after}");
+    assert_eq!(
+        after["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{after}"
+    );
+    let nodes = &after["data"]["rollout"]["treatments"][0]["changes"]["nodes"];
+    assert_eq!(
+        nodes[0]["applyResult"],
+        json!({"status": "SUCCESS", "completedAt": completed_at, "errorCode": null})
+    );
+    assert_eq!(
+        nodes[1]["applyResult"],
+        json!({"status": "FAILURE", "completedAt": completed_at, "errorCode": "RESOURCE_NOT_FOUND"})
+    );
+    assert_eq!(
+        nodes[2]["applyResult"],
+        json!({"status": "IN_PROGRESS", "completedAt": null, "errorCode": null})
+    );
+}

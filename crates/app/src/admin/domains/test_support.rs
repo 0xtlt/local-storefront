@@ -53,6 +53,22 @@ pub fn run(shop: &mut ShopState, query: &str, variables: Value) -> Value {
     answer.to_json()
 }
 
+/// The answer to a request on the shop in a specific Admin API version, `extensions` without
+/// `cost`.
+pub fn run_version(shop: &mut ShopState, version: &str, query: &str, variables: Value) -> Value {
+    let version = crate::admin::version::ApiVersion::get(version).expect("known API version");
+    let mut resolver = ShopResolver::new(shop, Registry::standard()).with_version(version);
+    let mut answer = graphql::run(
+        version.schema(),
+        &mut resolver,
+        &Request::new(query).with_variables(variables),
+        None,
+    );
+    answer.extensions.extend(resolver.extensions());
+    answer.extensions.remove("cost");
+    answer.to_json()
+}
+
 /// The topics of the events emitted since the last call, in order.
 pub fn topics(shop: &mut ShopState) -> Vec<String> {
     shop.take_events()

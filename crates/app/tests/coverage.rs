@@ -29,7 +29,6 @@ const NOT_SIMULATED_YET: &[&str] = &[
     "batchStepAssign",
     "batchTransferItems",
     "batchUpdate",
-    "identityProviderSubjectDelete",
 ];
 
 /// The topics lsf builds no payload for, and why. It logs them as not sent rather than send a

@@ -64,7 +64,11 @@ pub fn register(registry: &mut Registry) {
         .mutation("customerSendAccountInviteEmail", send_account_invite_email)
         .mutation("customerAddTaxExemptions", add_tax_exemptions)
         .mutation("customerRemoveTaxExemptions", remove_tax_exemptions)
-        .mutation("customerReplaceTaxExemptions", replace_tax_exemptions);
+        .mutation("customerReplaceTaxExemptions", replace_tax_exemptions)
+        .mutation(
+            "identityProviderSubjectDelete",
+            identity_provider_subject_delete,
+        );
 }
 
 /// Whether an email has the form of one: something, `@`, a domain with a dot, no spaces.
@@ -301,6 +305,7 @@ fn new_customer(state: &mut ShopState) -> Record {
         "tags": [],
         "locale": primary_locale(state),
         "companyContactProfiles": [],
+        "identityProviderSubjects": [],
         "orders": [],
         "createdAt": now,
         "updatedAt": now,
@@ -741,6 +746,54 @@ fn tax_exemptions(
     state.touch(&customer);
     state.emit("customers/update", &customer);
     Ok(payload(json!({"customer": customer}), &[]))
+}
+
+/// `identityProviderSubjectDelete`: unlinks a third-party identity provider subject from a
+/// customer (`customers/update`).
+fn identity_provider_subject_delete(
+    mutation: &mut Mutation<'_>,
+    ctx: &FieldContext<'_>,
+) -> Result<Value, FieldError> {
+    let failed = |field: &[&str], message: &str| {
+        Ok(payload(
+            json!({"customer": null, "deletedIdentityProviderSubjectId": null}),
+            &[coded(field, message, "NOT_FOUND")],
+        ))
+    };
+    let customer_id = ctx.arg_str("customerId").unwrap_or_default().to_string();
+    let subject_id = ctx.arg_str("id").unwrap_or_default().to_string();
+    let Some(customer) = mutation.state().get_of(&customer_id, "Customer") else {
+        return failed(&["customerId"], "Customer not found");
+    };
+    let matches_subject = |entry: &Value| {
+        entry.as_str() == Some(subject_id.as_str())
+            || entry.get("id").and_then(Value::as_str) == Some(subject_id.as_str())
+    };
+    let subjects = customer
+        .get("identityProviderSubjects")
+        .and_then(Value::as_array);
+    let found = subjects.is_some_and(|items| items.iter().any(matches_subject));
+    if !found {
+        return failed(&["id"], "Identity provider subject not found");
+    }
+    let state = mutation.state_mut();
+    if let Some(record) = state.get_mut(&customer_id)
+        && let Some(Value::Array(items)) = record.get_mut("identityProviderSubjects")
+    {
+        items.retain(|entry| !matches_subject(entry));
+    }
+    if state.type_of(&subject_id) == Some("IdentityProviderSubject") {
+        state.remove(&subject_id);
+    }
+    state.touch(&customer_id);
+    state.emit("customers/update", &customer_id);
+    Ok(payload(
+        json!({
+            "customer": customer_id,
+            "deletedIdentityProviderSubjectId": subject_id,
+        }),
+        &[],
+    ))
 }
 
 #[cfg(test)]

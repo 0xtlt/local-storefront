@@ -54,6 +54,11 @@ pub fn register(registry: &mut Registry) {
         .field("Metaobject", "values", metaobject_values)
         .field("Metaobject", "thumbnailField", |_, _, _| Ok(Output::Null))
         .field("Metaobject", "referencedBy", referenced_by)
+        .field(
+            "MetaobjectCapabilities",
+            "analyticsQueryable",
+            analytics_queryable_field,
+        )
         .default_text("Metaobject", |_r, record| {
             ["displayName", "handle"]
                 .iter()
@@ -333,13 +338,18 @@ impl MetaobjectError {
     }
 }
 
-/// A payload with `MetaobjectUserError`s.
-fn answer(fields: Value, errors: &[MetaobjectError]) -> Value {
+/// A payload with `MetaobjectUserError`s, fitted against `schema`.
+fn answer_in(
+    schema: &crate::admin::schema::Schema,
+    fields: Value,
+    errors: &[MetaobjectError],
+) -> Value {
     let plain: Vec<UserError> = errors
         .iter()
         .map(|error| {
             let mut plain = error.error.clone();
-            plain.code = super::fit_code(plain.code.as_deref(), "MetaobjectUserErrorCode");
+            plain.code =
+                super::fit_code_in(schema, plain.code.as_deref(), "MetaobjectUserErrorCode");
             plain
         })
         .collect();
@@ -352,6 +362,11 @@ fn answer(fields: Value, errors: &[MetaobjectError]) -> Value {
         }
     }
     answer
+}
+
+/// A payload with `MetaobjectUserError`s.
+fn answer(fields: Value, errors: &[MetaobjectError]) -> Value {
+    answer_in(crate::admin::schema::admin(), fields, errors)
 }
 
 /// The checks of a type: 3 to 255 characters (after `$app:`), letters, digits, `-` and `_`.
@@ -452,16 +467,63 @@ fn field_definition(
     }))
 }
 
+/// Whether a field definition type is compatible with Shopify Analytics (`analyticsQueryable`).
+///
+/// Complex/unindexed types (`json`, `rich_text_field`, `file_reference`, `link`,
+/// `mixed_reference`) and `list.*` types are not eligible; scalar and single-reference types are.
+fn is_analytics_compatible_type(kind: &str) -> bool {
+    !kind.is_empty()
+        && !kind.starts_with("list.")
+        && !matches!(
+            kind,
+            "json" | "rich_text_field" | "file_reference" | "link" | "mixed_reference"
+        )
+}
+
+/// Whether a metaobject definition is eligible for `analyticsQueryable`: it must contain at least
+/// one field definition of an analytics-compatible type.
+pub fn is_analytics_queryable_eligible(fields: &[Value]) -> bool {
+    fields.iter().any(|field| {
+        field
+            .pointer("/type/name")
+            .and_then(Value::as_str)
+            .is_some_and(is_analytics_compatible_type)
+    })
+}
+
+/// `MetaobjectCapabilities.analyticsQueryable`: reads `lsfAnalyticsQueryable` without defaulting.
+fn analytics_queryable_field(
+    r: &ShopResolver<'_>,
+    ctx: &FieldContext<'_>,
+    object: &Obj,
+) -> Result<Output<Obj>, FieldError> {
+    let fallback = json!({"eligible": false, "enabled": false});
+    let value = r
+        .map_of(object)
+        .and_then(|record| {
+            record
+                .get("lsfAnalyticsQueryable")
+                .or_else(|| record.get("analyticsQueryable"))
+        })
+        .filter(|value| !value.is_null())
+        .unwrap_or(&fallback);
+    r.convert(ctx, value, true)
+}
+
 /// The capabilities of a definition: the input's, over what it had.
-fn capabilities_of(input: Option<&Value>, before: Option<&Value>) -> Value {
-    let enabled = |name: &str| {
+fn capabilities_of(
+    input: Option<&Value>,
+    before: Option<&Value>,
+    analytics_eligible: bool,
+) -> Value {
+    let enabled = |name: &str, stored: &str| {
         input
             .and_then(|capabilities| capabilities.get(name))
             .and_then(|capability| capability.get("enabled"))
             .and_then(Value::as_bool)
             .or_else(|| {
                 before
-                    .and_then(|capabilities| capabilities.get(name))
+                    .and_then(|capabilities| capabilities.get(stored))
                     .and_then(|capability| capability.get("enabled"))
                     .and_then(Value::as_bool)
             })
@@ -492,10 +554,14 @@ fn capabilities_of(input: Option<&Value>, before: Option<&Value>) -> Value {
         _ => Value::Null,
     };
     json!({
-        "publishable": {"enabled": enabled("publishable")},
-        "translatable": {"enabled": enabled("translatable")},
-        "renderable": {"enabled": enabled("renderable"), "data": data("renderable")},
-        "onlineStore": {"enabled": enabled("onlineStore"), "data": online_data},
+        "lsfAnalyticsQueryable": {
+            "eligible": analytics_eligible,
+            "enabled": analytics_eligible && enabled("analyticsQueryable", "lsfAnalyticsQueryable"),
+        },
+        "publishable": {"enabled": enabled("publishable", "publishable")},
+        "translatable": {"enabled": enabled("translatable", "translatable")},
+        "renderable": {"enabled": enabled("renderable", "renderable"), "data": data("renderable")},
+        "onlineStore": {"enabled": enabled("onlineStore", "onlineStore"), "data": online_data},
     })
 }
 
@@ -570,8 +636,31 @@ fn definition_create(
             "ADMIN_ACCESS_INPUT_NOT_ALLOWED",
         ));
     }
+    let analytics_eligible = is_analytics_queryable_eligible(&fields);
+    if input
+        .get("capabilities")
+        .and_then(|capabilities| capabilities.pointer("/analyticsQueryable/enabled"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        && !analytics_eligible
+    {
+        errors.push(MetaobjectError::new(
+            &[
+                "definition",
+                "capabilities",
+                "analyticsQueryable",
+                "enabled",
+            ],
+            "The definition is not eligible for the analytics queryable capability.",
+            "CAPABILITY_NOT_ELIGIBLE",
+        ));
+    }
     if !errors.is_empty() {
-        return Ok(answer(json!({"metaobjectDefinition": null}), &errors));
+        return Ok(answer_in(
+            ctx.schema(),
+            json!({"metaobjectDefinition": null}),
+            &errors,
+        ));
     }
     let state = mutation.state_mut();
     let now = state.timestamp();
@@ -589,7 +678,7 @@ fn definition_create(
         "hasThumbnailField": false,
         "metaobjects": [],
         "metaobjectsCount": 0,
-        "capabilities": capabilities_of(input.get("capabilities"), None),
+        "capabilities": capabilities_of(input.get("capabilities"), None, analytics_eligible),
         "access": access_of(input.get("access"), kind.starts_with("app--"), None),
         "createdByApp": app,
         "standardTemplate": null,
@@ -597,7 +686,11 @@ fn definition_create(
         "updatedAt": now,
     })));
     state.emit("metaobject_definitions/create", &id);
-    Ok(answer(json!({"metaobjectDefinition": id}), &[]))
+    Ok(answer_in(
+        ctx.schema(),
+        json!({"metaobjectDefinition": id}),
+        &[],
+    ))
 }
 
 /// `metaobjectDefinitionUpdate`: name, description, display name key, capabilities, access, and
@@ -747,8 +840,31 @@ fn definition_update(
             "INVALID",
         ));
     }
+    let analytics_eligible = is_analytics_queryable_eligible(&fields);
+    if input
+        .get("capabilities")
+        .and_then(|capabilities| capabilities.pointer("/analyticsQueryable/enabled"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        && !analytics_eligible
+    {
+        errors.push(MetaobjectError::new(
+            &[
+                "definition",
+                "capabilities",
+                "analyticsQueryable",
+                "enabled",
+            ],
+            "The definition is not eligible for the analytics queryable capability.",
+            "CAPABILITY_NOT_ELIGIBLE",
+        ));
+    }
     if !errors.is_empty() {
-        return Ok(answer(json!({"metaobjectDefinition": null}), &errors));
+        return Ok(answer_in(
+            ctx.schema(),
+            json!({"metaobjectDefinition": null}),
+            &errors,
+        ));
     }
     let app_owned = text(&record, "type").starts_with("app--");
     let was_publishable = record
@@ -756,7 +872,11 @@ fn definition_update(
         .and_then(|capabilities| capabilities.pointer("/publishable/enabled"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let capabilities = capabilities_of(input.get("capabilities"), record.get("capabilities"));
+    let capabilities = capabilities_of(
+        input.get("capabilities"),
+        record.get("capabilities"),
+        analytics_eligible,
+    );
     let publishable = capabilities
         .pointer("/publishable/enabled")
         .and_then(Value::as_bool)

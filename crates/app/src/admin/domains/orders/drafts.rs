@@ -39,8 +39,8 @@ use serde_json::{Map, Value, json};
 use super::model::{self, NewTransaction, array, field_cents, int, text};
 use super::{FinancialStatus, FulfillmentState, LineDraft, OrderDraft, ShippingDraft};
 use crate::admin::domains::catalog::{gids, tags_of};
-use crate::admin::graphql::{FieldContext, FieldError};
-use crate::admin::resolve::{Mutation, Registry, UserError, payload};
+use crate::admin::graphql::{FieldContext, FieldError, Output};
+use crate::admin::resolve::{Mutation, Obj, Registry, ShopResolver, UserError, payload};
 use crate::admin::state::{Record, ShopState, gid_number, value};
 
 pub fn register(registry: &mut Registry) {
@@ -51,7 +51,34 @@ pub fn register(registry: &mut Registry) {
         .mutation("draftOrderCalculate", calculate)
         .mutation("draftOrderComplete", complete)
         .mutation("draftOrderDuplicate", duplicate)
-        .mutation("draftOrderInvoiceSend", invoice_send);
+        .mutation("draftOrderInvoiceSend", invoice_send)
+        .field(
+            "DraftOrderLineItem",
+            "sellingPlanApplication",
+            selling_plan_application_field,
+        )
+        .field(
+            "CalculatedDraftOrderLineItem",
+            "sellingPlanApplication",
+            selling_plan_application_field,
+        );
+}
+
+/// `DraftOrderLineItem.sellingPlanApplication` and
+/// `CalculatedDraftOrderLineItem.sellingPlanApplication`: reads `lsfSellingPlanApplication`
+/// without defaulting when absent.
+fn selling_plan_application_field(
+    r: &ShopResolver<'_>,
+    ctx: &FieldContext<'_>,
+    object: &Obj,
+) -> Result<Output<Obj>, FieldError> {
+    match r
+        .map_of(object)
+        .and_then(|record| record.get("lsfSellingPlanApplication"))
+    {
+        Some(value) if !value.is_null() => r.convert(ctx, value, true),
+        _ => Ok(Output::Null),
+    }
 }
 
 /// The inputs of `DraftOrderInput` lsf does not simulate yet.
@@ -65,6 +92,94 @@ const NOT_SIMULATED: &[(&str, &str)] = &[
     ("sessionToken", "session tokens"),
     ("transformerFingerprint", "bundles"),
 ];
+
+/// Builds a `DraftOrderSellingPlanApplication` from a `sellingPlanId` on a variant line item,
+/// returning the application object and the initial cycle's computed price (when the plan has an
+/// `afterCycle == 0` pricing policy).
+fn selling_plan_application(
+    state: &ShopState,
+    plan_id: &str,
+    base: i64,
+    currency: &str,
+    path: &[&str],
+    errors: &mut Vec<UserError>,
+) -> Option<(Value, Option<i64>)> {
+    let Some(plan_record) = state.get_of(plan_id, "SellingPlan") else {
+        errors.push(UserError::new(
+            &[path, &["sellingPlanId"]].concat(),
+            "Selling plan does not exist",
+        ));
+        return None;
+    };
+    let billing = plan_record.get("billingPolicy").and_then(Value::as_object);
+    let is_recurring = billing
+        .and_then(|policy| policy.get("__typename"))
+        .and_then(Value::as_str)
+        == Some("SellingPlanRecurringBillingPolicy");
+    let Some(billing) = billing.filter(|_| is_recurring) else {
+        errors.push(UserError::new(
+            &[path, &["sellingPlanId"]].concat(),
+            "Only recurring selling plans are supported on draft orders",
+        ));
+        return None;
+    };
+    let mut phases: Vec<(i64, i64)> = plan_record
+        .get("pricingPolicies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|policy| {
+            let kind = policy
+                .get("adjustmentType")
+                .and_then(Value::as_str)
+                .unwrap_or("PERCENTAGE");
+            let adjustment = policy.get("adjustmentValue");
+            let computed = match kind {
+                "PERCENTAGE" => {
+                    let percentage = adjustment
+                        .and_then(|v| v.get("percentage"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    base - ((base as f64) * percentage / 100.0).round() as i64
+                }
+                "FIXED_AMOUNT" => base - value::cents(adjustment.and_then(|v| v.get("amount"))),
+                _ => value::cents(adjustment.and_then(|v| v.get("amount"))),
+            };
+            let after_cycle = policy
+                .get("afterCycle")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            (after_cycle, computed.max(0))
+        })
+        .collect();
+    phases.sort_by_key(|(after_cycle, _)| *after_cycle);
+    let initial_price = phases
+        .iter()
+        .find(|(after_cycle, _)| *after_cycle == 0)
+        .map(|(_, computed)| *computed);
+    let price_adjustments: Vec<Value> = phases
+        .into_iter()
+        .map(|(after_cycle, computed)| {
+            json!({
+                "afterCycle": after_cycle,
+                "computedPrice": value::money_v2(computed, currency),
+            })
+        })
+        .collect();
+    let application = json!({
+        "sellingPlanId": plan_id,
+        "name": text(plan_record, "name").unwrap_or_default(),
+        "basePrice": value::money_v2(base, currency),
+        "billingPolicy": {
+            "interval": billing.get("interval").cloned().unwrap_or(json!("MONTH")),
+            "intervalCount": billing.get("intervalCount").cloned().unwrap_or(json!(1)),
+            "minCycles": billing.get("minCycles").cloned().unwrap_or(Value::Null),
+            "maxCycles": billing.get("maxCycles").cloned().unwrap_or(Value::Null),
+        },
+        "priceAdjustments": price_adjustments,
+    });
+    Some((application, initial_price))
+}
 
 /// A line of a draft as its record (or a calculated draft) holds it, before its id.
 fn line_value(
@@ -100,6 +215,7 @@ fn line_value(
         .map(|price| model::cents(Some(price)));
     let mut line = Map::new();
     let unit;
+    let selling_plan_app;
     match get("variantId") {
         Some(variant) => {
             let Some(variant_record) = state.get_of(variant, "ProductVariant") else {
@@ -116,7 +232,20 @@ fn line_value(
             let title = product
                 .and_then(|product| text(product, "title"))
                 .unwrap_or_default();
-            unit = price_input.unwrap_or_else(|| field_cents(variant_record, "price"));
+            let base_price = price_input.unwrap_or_else(|| field_cents(variant_record, "price"));
+            if let Some(plan_id) = get("sellingPlanId") {
+                let (application, initial_price) =
+                    selling_plan_application(state, plan_id, base_price, currency, path, errors)?;
+                unit = if price_input.is_some() {
+                    base_price
+                } else {
+                    initial_price.unwrap_or(base_price)
+                };
+                selling_plan_app = application;
+            } else {
+                unit = base_price;
+                selling_plan_app = Value::Null;
+            }
             line.extend(value::object(json!({
                 "title": title,
                 "variantTitle": variant_title,
@@ -141,6 +270,13 @@ fn line_value(
             })));
         }
         None => {
+            if get("sellingPlanId").is_some() {
+                errors.push(UserError::new(
+                    &[path, &["sellingPlanId"]].concat(),
+                    "Selling plan can only be applied to product variant line items",
+                ));
+                return None;
+            }
             let title = get("title").unwrap_or_default().trim();
             if title.is_empty() {
                 errors.push(UserError::new(
@@ -150,6 +286,7 @@ fn line_value(
                 return None;
             }
             unit = price_input.unwrap_or(0);
+            selling_plan_app = Value::Null;
             let weight = input.get("weight").cloned().or_else(|| {
                 input
                     .get("grams")
@@ -217,6 +354,7 @@ fn line_value(
         "bundleComponents": [],
         "fulfillmentService": null,
         "customAttributesV2": [],
+        "lsfSellingPlanApplication": selling_plan_app,
     })));
     Some(line)
 }
@@ -1127,6 +1265,18 @@ fn complete(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Value
         return Ok(payload(
             json!({"draftOrder": null}),
             &[UserError::new(&[], "Add at least 1 product")],
+        ));
+    }
+    if lines.iter().any(|line| {
+        line.get("lsfSellingPlanApplication")
+            .is_some_and(|application| !application.is_null())
+    }) {
+        return Ok(payload(
+            json!({"draftOrder": null}),
+            &[UserError::new(
+                &[],
+                "Draft orders with selling plans cannot be completed directly. Send an invoice to checkout instead.",
+            )],
         ));
     }
     // An order of payment terms is paid later: it is pending, as `paymentPending` makes it.

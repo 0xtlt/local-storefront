@@ -70,6 +70,26 @@ pub fn register(registry: &mut Registry) {
             "groupedLines",
             grouped_lines,
         )
+        .field(
+            "SellingPlanRecurringBillingPolicy",
+            "paymentConfiguration",
+            payment_configuration,
+        )
+        .field(
+            "SubscriptionContract",
+            "paymentConfiguration",
+            payment_configuration,
+        )
+        .field(
+            "SubscriptionBillingCycleEditedContract",
+            "paymentConfiguration",
+            payment_configuration,
+        )
+        .field(
+            "SubscriptionCalculatedContract",
+            "paymentConfiguration",
+            payment_configuration,
+        )
         .field("Customer", "subscriptionContracts", customer_contracts)
         .search_field(CONTRACT, "product_id", |_r, _item, contract| {
             Some(line_values(contract, "productId"))
@@ -80,6 +100,26 @@ pub fn register(registry: &mut Registry) {
         .search_field(CONTRACT, "selling_plan_id", |_r, _item, contract| {
             Some(line_values(contract, "sellingPlanId"))
         });
+}
+
+/// `paymentConfiguration` on recurring selling plan billing policies and subscription contracts:
+/// reads the stored configuration, else `{allowStoreCredit: false}` without defaulting.
+fn payment_configuration(
+    r: &ShopResolver<'_>,
+    ctx: &FieldContext<'_>,
+    object: &Obj,
+) -> Result<Output<Obj>, FieldError> {
+    let allow = r
+        .map_of(object)
+        .and_then(|record| {
+            record
+                .get("lsfPaymentConfiguration")
+                .or_else(|| record.get("paymentConfiguration"))
+        })
+        .and_then(|config| config.get("allowStoreCredit"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    r.convert(ctx, &json!({"allowStoreCredit": allow}), true)
 }
 
 /// The ids a field of a contract's lines names, for a search filter.
@@ -127,7 +167,7 @@ fn committed_discounts(record: &Record) -> Vec<Value> {
 }
 
 /// The fields a contract takes from a draft, a calculation or an input.
-const CONTRACT_FIELDS: [&str; 13] = [
+const CONTRACT_FIELDS: [&str; 14] = [
     "customer",
     "customerPaymentMethod",
     "currencyCode",
@@ -140,6 +180,7 @@ const CONTRACT_FIELDS: [&str; 13] = [
     "customAttributes",
     "note",
     "nextBillingDate",
+    "lsfPaymentConfiguration",
     "status",
 ];
 
@@ -170,6 +211,15 @@ pub fn commit_new(state: &mut ShopState, record: &Record, origin_order: Option<&
     }
     if contract.get("deliveryPrice").is_none_or(Value::is_null) {
         contract.insert("deliveryPrice".into(), model::money(0, &currency));
+    }
+    if contract
+        .get("lsfPaymentConfiguration")
+        .is_none_or(Value::is_null)
+    {
+        contract.insert(
+            "lsfPaymentConfiguration".into(),
+            json!({"allowStoreCredit": false}),
+        );
     }
     for field in ["lines", "customAttributes"] {
         if contract.get(field).is_none_or(Value::is_null) {
