@@ -2296,6 +2296,23 @@ fn creates_nested_directories_files_and_queries_by_identifier_and_count_in_2027_
         v2026_delete_dir["data"]["fileDelete"]["userErrors"][0]["code"],
         "FILE_DOES_NOT_EXIST"
     );
+    let v2026_node = run(
+        &mut shop,
+        "query($id: ID!) { node(id: $id) { __typename id } }",
+        json!({"id": assets_id}),
+    );
+    assert_eq!(v2026_node["data"]["node"], Value::Null, "{v2026_node}");
+    assert_eq!(
+        v2026_node["errors"][0]["extensions"]["code"], "RESOURCE_NOT_FOUND",
+        "{v2026_node}"
+    );
+    let v2026_nodes = run(
+        &mut shop,
+        "query($ids: [ID!]!) { nodes(ids: $ids) { __typename id } }",
+        json!({"ids": [assets_id]}),
+    );
+    assert!(v2026_nodes.get("errors").is_none(), "{v2026_nodes}");
+    assert_eq!(v2026_nodes["data"]["nodes"], json!([null]), "{v2026_nodes}");
     // Avoid unused warning for icon_logo_id by verifying lookup by id.
     let icon_lookup = run_2027_01(
         &mut shop,
@@ -2638,4 +2655,196 @@ fn enforces_directory_and_path_error_codes_in_2027_01() {
         .map(|err| err["code"].as_str().unwrap())
         .collect();
     assert_eq!(delete_codes, ["BLANK", "INVALID", "FILE_DOES_NOT_EXIST"]);
+}
+
+#[test]
+fn file_update_blank_filename_uses_version_compatible_error_code() {
+    let mut shop = rich();
+    let created = run(
+        &mut shop,
+        FILE_CREATE,
+        json!({"files": [{"originalSource": "https://cdn.example/banner.png", "filename": "banner.png"}]}),
+    );
+    assert_eq!(
+        created["data"]["fileCreate"]["userErrors"],
+        json!([]),
+        "{created}"
+    );
+    let file_id = created["data"]["fileCreate"]["files"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let update_q = "mutation($files: [FileUpdateInput!]!) { fileUpdate(files: $files) { files { id } userErrors { field message code } } }";
+
+    // 2026-10 FilesErrorCode does not contain BLANK; emit INVALID_FILENAME with no top-level errors.
+    let v2026 = run(
+        &mut shop,
+        update_q,
+        json!({"files": [{"id": file_id, "filename": "  "}]}),
+    );
+    assert!(v2026.get("errors").is_none(), "{v2026}");
+    assert_eq!(v2026["data"]["fileUpdate"]["files"], Value::Null);
+    assert_eq!(
+        v2026["data"]["fileUpdate"]["userErrors"][0]["code"], "INVALID_FILENAME",
+        "{v2026}"
+    );
+    assert_eq!(
+        v2026["data"]["fileUpdate"]["userErrors"][0]["field"],
+        json!(["files", "0", "filename"])
+    );
+
+    // 2027-01 FilesErrorCode contains BLANK.
+    let v2027 = run_2027_01(
+        &mut shop,
+        update_q,
+        json!({"files": [{"id": file_id, "filename": "  "}]}),
+    );
+    assert!(v2027.get("errors").is_none(), "{v2027}");
+    assert_eq!(v2027["data"]["fileUpdate"]["files"], Value::Null);
+    assert_eq!(
+        v2027["data"]["fileUpdate"]["userErrors"][0]["code"], "BLANK",
+        "{v2027}"
+    );
+}
+
+#[test]
+fn file_path_collisions_hold_across_api_versions_and_directory_entries() {
+    let mut shop = rich();
+    let dir = run_2027_01(
+        &mut shop,
+        FILE_CREATE_2027,
+        json!({"files": [{"contentType": "DIRECTORY", "filename": "logo.png"}]}),
+    );
+    assert_eq!(dir["data"]["fileCreate"]["userErrors"], json!([]), "{dir}");
+
+    // 2026-10 fileCreate at public/logo.png with RAISE_ERROR must collide with the 2027-01 Directory.
+    let collided = run(
+        &mut shop,
+        FILE_CREATE,
+        json!({"files": [{
+            "originalSource": "https://cdn.example/logo.png",
+            "filename": "logo.png",
+            "duplicateResolutionMode": "RAISE_ERROR",
+        }]}),
+    );
+    assert!(collided.get("errors").is_none(), "{collided}");
+    assert_eq!(collided["data"]["fileCreate"]["files"], Value::Null);
+    assert_eq!(
+        collided["data"]["fileCreate"]["userErrors"][0]["code"], "FILENAME_ALREADY_EXISTS",
+        "{collided}"
+    );
+
+    // 2026-10 fileUpdate renaming another file onto public/logo.png must also collide.
+    let other = run(
+        &mut shop,
+        FILE_CREATE,
+        json!({"files": [{"originalSource": "https://cdn.example/other.png", "filename": "other.png"}]}),
+    );
+    let other_id = other["data"]["fileCreate"]["files"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rename = run(
+        &mut shop,
+        "mutation($files: [FileUpdateInput!]!) { fileUpdate(files: $files) { files { id } userErrors { field code } } }",
+        json!({"files": [{"id": other_id, "filename": "logo.png"}]}),
+    );
+    assert!(rename.get("errors").is_none(), "{rename}");
+    assert_eq!(rename["data"]["fileUpdate"]["files"], Value::Null);
+    assert_eq!(
+        rename["data"]["fileUpdate"]["userErrors"][0]["code"], "FILENAME_ALREADY_EXISTS",
+        "{rename}"
+    );
+}
+
+#[test]
+fn replace_across_file_types_is_rejected_without_creating_duplicate_paths() {
+    let mut shop = rich();
+    let created = run_2027_01(
+        &mut shop,
+        FILE_CREATE_2027,
+        json!({"files": [{
+            "contentType": "FILE",
+            "originalSource": "https://cdn.example/r.png",
+            "filename": "r.png",
+        }]}),
+    );
+    assert_eq!(
+        created["data"]["fileCreate"]["userErrors"],
+        json!([]),
+        "{created}"
+    );
+    assert_eq!(
+        created["data"]["fileCreate"]["files"][0]["__typename"],
+        "GenericFile"
+    );
+    let orig_id = created["data"]["fileCreate"]["files"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let count_matching = |shop: &mut ShopState| -> u64 {
+        run_2027_01(
+            shop,
+            "{ filesCount(query: \"filename:r.png\") { count } }",
+            Value::Null,
+        )["data"]["filesCount"]["count"]
+            .as_u64()
+            .unwrap()
+    };
+    let count_total = |shop: &mut ShopState| -> u64 {
+        run_2027_01(shop, "{ filesCount { count } }", Value::Null)["data"]["filesCount"]["count"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(count_matching(&mut shop), 1);
+    let total_before = count_total(&mut shop);
+
+    // Attempting to REPLACE GenericFile `r.png` with a MediaImage `r.png` must fail cleanly.
+    let cross_type = run_2027_01(
+        &mut shop,
+        FILE_CREATE_2027,
+        json!({"files": [{
+            "contentType": "IMAGE",
+            "originalSource": "https://cdn.example/v2/r.png",
+            "filename": "r.png",
+            "duplicateResolutionMode": "REPLACE",
+        }]}),
+    );
+    assert!(cross_type.get("errors").is_none(), "{cross_type}");
+    assert_eq!(cross_type["data"]["fileCreate"]["files"], Value::Null);
+    assert_eq!(
+        cross_type["data"]["fileCreate"]["userErrors"][0]["code"], "FILENAME_ALREADY_EXISTS",
+        "{cross_type}"
+    );
+    assert_eq!(count_matching(&mut shop), 1);
+    assert_eq!(count_total(&mut shop), total_before);
+
+    // Same-type REPLACE still updates in place, keeping the original ID and count at 1.
+    let same_type = run_2027_01(
+        &mut shop,
+        FILE_CREATE_2027,
+        json!({"files": [{
+            "contentType": "FILE",
+            "originalSource": "https://cdn.example/v2/r.png",
+            "filename": "r.png",
+            "duplicateResolutionMode": "REPLACE",
+        }]}),
+    );
+    assert_eq!(
+        same_type["data"]["fileCreate"]["userErrors"],
+        json!([]),
+        "{same_type}"
+    );
+    assert_eq!(
+        same_type["data"]["fileCreate"]["files"][0]["id"],
+        json!(orig_id)
+    );
+    assert_eq!(
+        same_type["data"]["fileCreate"]["files"][0]["url"],
+        "https://cdn.example/v2/r.png"
+    );
+    assert_eq!(count_matching(&mut shop), 1);
+    assert_eq!(count_total(&mut shop), total_before);
 }

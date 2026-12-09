@@ -471,6 +471,36 @@ fn is_file_type(schema: &Schema, kind: &str) -> bool {
     FILE_TYPES.contains(&kind) || (kind == DIRECTORY_TYPE && schema.get(DIRECTORY_TYPE).is_some())
 }
 
+/// Returns `preferred` when the active schema's `FilesErrorCode` enum defines it, otherwise
+/// `fallback`.
+fn files_error_code(
+    schema: &Schema,
+    preferred: &'static str,
+    fallback: &'static str,
+) -> &'static str {
+    if schema
+        .get("FilesErrorCode")
+        .is_some_and(|def| def.enum_values.contains_key(preferred))
+    {
+        preferred
+    } else {
+        fallback
+    }
+}
+
+/// Every file and directory in the shop across all `ALL_FILE_TYPES`, regardless of API version.
+fn all_files_in(state: &ShopState) -> Vec<String> {
+    ALL_FILE_TYPES
+        .iter()
+        .flat_map(|type_name| {
+            state
+                .keys(type_name)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// The files of the shop, of every `File` type supported by `schema`.
 fn files_in(state: &ShopState, schema: &Schema) -> Vec<String> {
     ALL_FILE_TYPES
@@ -485,7 +515,18 @@ fn files_in(state: &ShopState, schema: &Schema) -> Vec<String> {
         .collect()
 }
 
-/// Finds a file or directory in `state` by its normalized full path (`public/...`).
+/// Finds any file or directory in `state` by its normalized full path (`public/...`) across all
+/// `ALL_FILE_TYPES`, regardless of API version. Used for path collision checks.
+fn any_file_at_path(state: &ShopState, path: &str) -> Option<String> {
+    all_files_in(state).into_iter().find(|id| {
+        state
+            .get(id)
+            .is_some_and(|record| path_of(state, record) == path)
+    })
+}
+
+/// Finds a file or directory in `state` by its normalized full path (`public/...`), restricted to
+/// `File` types present in `schema`. Used for client-addressed identifier lookups.
 fn file_at_path(state: &ShopState, schema: &Schema, path: &str) -> Option<String> {
     files_in(state, schema).into_iter().find(|id| {
         state
@@ -822,7 +863,7 @@ fn file_create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Va
             }
             let mut name = raw_name.to_string();
             let mut full_path = format!("{parent_path}/{name}");
-            let taken = file_at_path(state, schema, &full_path)
+            let taken = any_file_at_path(state, &full_path)
                 .or_else(|| planned_paths.contains(&full_path).then(String::new));
             if taken.is_some() {
                 if mode == "RAISE_ERROR" {
@@ -913,10 +954,14 @@ fn file_create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Va
                 _ => "FILE",
             })
             .unwrap_or_else(|| content_type_of(&url, &source_name));
+        let type_name = record_type(content_type);
         let mut name = given_name.map_or(source_name, str::to_string);
         let mut full_path = format!("{parent_path}/{name}");
-        let taken = file_at_path(state, schema, &full_path)
-            .or_else(|| planned_paths.contains(&full_path).then(String::new));
+        let taken = if planned_paths.contains(&full_path) {
+            Some(String::new())
+        } else {
+            any_file_at_path(state, &full_path)
+        };
         let mut replaces = None;
         match (taken, mode) {
             (Some(_), "RAISE_ERROR") => {
@@ -927,17 +972,21 @@ fn file_create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Va
                 continue;
             }
             (Some(existing), "REPLACE")
-                if !existing.is_empty() && state.type_of(&existing) != Some(DIRECTORY_TYPE) =>
+                if !existing.is_empty() && state.type_of(&existing) == Some(type_name) =>
             {
                 replaces = Some(existing);
             }
-            (Some(_), "REPLACE") => {
+            (Some(existing), "REPLACE") => {
+                let message = if existing.is_empty() {
+                    "Filename already exists."
+                } else if state.type_of(&existing) == Some(DIRECTORY_TYPE) {
+                    "Cannot replace a directory with a file."
+                } else {
+                    "Cannot replace an existing file of a different type."
+                };
                 errors.push(
-                    UserError::new(
-                        &["files", &index, "filename"],
-                        "Cannot replace a directory with a file.",
-                    )
-                    .code("FILENAME_ALREADY_EXISTS"),
+                    UserError::new(&["files", &index, "filename"], message)
+                        .code("FILENAME_ALREADY_EXISTS"),
                 );
                 continue;
             }
@@ -956,7 +1005,7 @@ fn file_create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Va
             .as_ref()
             .map_or_else(|| mime_type(&name), |upload| upload.mime_type.clone());
         planned.push(Planned {
-            type_name: record_type(content_type),
+            type_name,
             url,
             name,
             path: full_path,
@@ -995,10 +1044,7 @@ fn file_create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Va
             plan.staged.as_ref(),
             &plan.mime,
         );
-        if let Some(existing) = plan
-            .replaces
-            .filter(|existing| state.type_of(existing) == Some(plan.type_name))
-        {
+        if let Some(existing) = plan.replaces {
             if let Some(record) = state.get_mut(&existing) {
                 record.extend(fields);
                 record.insert("name".into(), json!(plan.name));
@@ -1251,7 +1297,7 @@ fn file_update(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Va
             if trimmed.is_empty() {
                 errors.push(
                     UserError::new(&["files", &index, "filename"], "Filename cannot be blank.")
-                        .code("BLANK"),
+                        .code(files_error_code(schema, "BLANK", "INVALID_FILENAME")),
                 );
                 name_valid = false;
             } else if !valid_entry_name(trimmed) {
@@ -1405,7 +1451,7 @@ fn file_update(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Va
             new_name != old_name || new_parent_id != old_parent_id || new_path != old_path;
         if name_valid && parent_valid && location_changed {
             let collides_state =
-                file_at_path(state, schema, &new_path).is_some_and(|other| other != target_id);
+                any_file_at_path(state, &new_path).is_some_and(|other| other != target_id);
             let collides_batch = claimed_paths
                 .iter()
                 .any(|(other_id, path)| path == &new_path && other_id != &target_id);
@@ -1521,7 +1567,7 @@ fn file_update(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Va
             state.touch(&plan.id);
             state.emit("files/update", &plan.id);
             if plan.is_directory && plan.old_path != plan.new_path {
-                rewrite_descendant_paths(state, schema, &plan.old_path, &plan.new_path);
+                rewrite_descendant_paths(state, &plan.old_path, &plan.new_path);
             }
         }
         for (field, add) in [("referencesToAdd", true), ("referencesToRemove", false)] {
@@ -1538,14 +1584,9 @@ fn file_update(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Va
 }
 
 /// Updates stored paths of all descendants after a directory is renamed or moved.
-fn rewrite_descendant_paths(
-    state: &mut ShopState,
-    schema: &Schema,
-    old_path: &str,
-    new_path: &str,
-) {
+fn rewrite_descendant_paths(state: &mut ShopState, old_path: &str, new_path: &str) {
     let prefix = format!("{old_path}/");
-    let updates: Vec<(String, String)> = files_in(state, schema)
+    let updates: Vec<(String, String)> = all_files_in(state)
         .into_iter()
         .filter_map(|id| {
             let record = state.get(&id)?;
@@ -1627,7 +1668,7 @@ fn file_delete(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Va
     }
 
     let deleting: HashSet<&str> = targets.iter().map(|(id, _, _)| id.as_str()).collect();
-    let all_files = files_in(state, schema);
+    let all_files = all_files_in(state);
     for (id, arg_name, index) in &targets {
         if state.type_of(id) == Some(DIRECTORY_TYPE) {
             let has_remaining_child = all_files.iter().any(|child_id| {
