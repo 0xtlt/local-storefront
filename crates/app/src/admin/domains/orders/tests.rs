@@ -3451,3 +3451,812 @@ fn order_create_presentment_fallbacks_and_validation() {
         json!("INVALID")
     );
 }
+
+#[test]
+fn order_create_supports_variant_identifier_custom_id_and_id_in_2027_01() {
+    use crate::admin::domains::test_support::run_version;
+
+    let mut shop = demo();
+    let (variant, _item) = first_variant(&shop);
+    let product = shop.get(&variant).unwrap()["product"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Set an `id`-type metafield with explicit namespace, one in `$app`, and a non-`id` metafield.
+    let setup = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($variant: ID!) {
+            d1: metafieldDefinitionCreate(definition: {
+                name: "ERP Listing ID", namespace: "erp", key: "listing_id",
+                ownerType: PRODUCTVARIANT, type: "id"
+            }) { userErrors { message } }
+            d2: metafieldDefinitionCreate(definition: {
+                name: "App Listing ID", namespace: "$app", key: "app_listing",
+                ownerType: PRODUCTVARIANT, type: "id"
+            }) { userErrors { message } }
+            set: metafieldsSet(metafields: [
+                { ownerId: $variant, namespace: "erp", key: "listing_id", type: "id", value: "EXT-99" },
+                { ownerId: $variant, namespace: "$app", key: "app_listing", type: "id", value: "APP-42" },
+                { ownerId: $variant, namespace: "erp", key: "label", type: "single_line_text_field", value: "NOT-AN-ID" }
+            ]) { userErrors { message } }
+        }"#,
+        json!({"variant": variant}),
+    );
+    assert_eq!(setup["data"]["d1"]["userErrors"], json!([]), "{setup}");
+    assert_eq!(setup["data"]["d2"]["userErrors"], json!([]), "{setup}");
+    assert_eq!(setup["data"]["set"]["userErrors"], json!([]), "{setup}");
+
+    const CREATE: &str = r#"mutation($order: OrderCreateOrderInput!) {
+        orderCreate(order: $order) {
+            order {
+                id
+                lineItems(first: 5) {
+                    nodes { title sku quantity variant { id } product { id } }
+                }
+            }
+            userErrors { field message code }
+        }
+    }"#;
+
+    // 1. Resolve via `customId` with explicit namespace.
+    let by_custom = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE,
+        json!({
+            "order": {
+                "lineItems": [{
+                    "variantIdentifier": {
+                        "customId": {"namespace": "erp", "key": "listing_id", "value": "EXT-99"}
+                    },
+                    "quantity": 2,
+                }]
+            }
+        }),
+    );
+    assert_eq!(
+        by_custom["data"]["orderCreate"]["userErrors"],
+        json!([]),
+        "{by_custom}"
+    );
+    let line = &by_custom["data"]["orderCreate"]["order"]["lineItems"]["nodes"][0];
+    assert_eq!(line["variant"]["id"], json!(variant));
+    assert_eq!(line["product"]["id"], json!(product));
+    assert_eq!(line["quantity"], json!(2));
+
+    // 2. Resolve via `customId` omitting namespace (defaults to `$app`).
+    let by_app = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE,
+        json!({
+            "order": {
+                "lineItems": [{
+                    "variantIdentifier": {
+                        "customId": {"key": "app_listing", "value": "APP-42"}
+                    },
+                    "quantity": 1,
+                }]
+            }
+        }),
+    );
+    assert_eq!(
+        by_app["data"]["orderCreate"]["userErrors"],
+        json!([]),
+        "{by_app}"
+    );
+    assert_eq!(
+        by_app["data"]["orderCreate"]["order"]["lineItems"]["nodes"][0]["variant"]["id"],
+        json!(variant)
+    );
+
+    // 3. Resolve via `variantIdentifier.id`.
+    let by_id = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE,
+        json!({
+            "order": {
+                "lineItems": [{
+                    "variantIdentifier": {"id": variant},
+                    "quantity": 1,
+                }]
+            }
+        }),
+    );
+    assert_eq!(
+        by_id["data"]["orderCreate"]["userErrors"],
+        json!([]),
+        "{by_id}"
+    );
+    assert_eq!(
+        by_id["data"]["orderCreate"]["order"]["lineItems"]["nodes"][0]["variant"]["id"],
+        json!(variant)
+    );
+
+    // 4. Unknown `customId` value when an `id`-type definition exists -> `VARIANT_IDENTIFIER_NOT_FOUND`.
+    let missing = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE,
+        json!({
+            "order": {
+                "lineItems": [{
+                    "variantIdentifier": {
+                        "customId": {"namespace": "erp", "key": "listing_id", "value": "NOPE"}
+                    },
+                    "quantity": 1,
+                }]
+            }
+        }),
+    );
+    assert_eq!(missing["data"]["orderCreate"]["order"], Value::Null);
+    assert_eq!(
+        missing["data"]["orderCreate"]["userErrors"][0]["code"],
+        json!("VARIANT_IDENTIFIER_NOT_FOUND")
+    );
+
+    // 5. `customId` without a matching `id`-type metafield definition on `PRODUCTVARIANT`
+    // (either completely missing or a non-`id` metafield) -> `INVALID`.
+    let missing_def = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE,
+        json!({
+            "order": {
+                "lineItems": [{
+                    "variantIdentifier": {
+                        "customId": {"namespace": "erp", "key": "undefined_key", "value": "EXT-99"}
+                    },
+                    "quantity": 1,
+                }]
+            }
+        }),
+    );
+    assert_eq!(missing_def["data"]["orderCreate"]["order"], Value::Null);
+    assert_eq!(
+        missing_def["data"]["orderCreate"]["userErrors"][0]["code"],
+        json!("INVALID"),
+        "{missing_def}"
+    );
+
+    let non_id = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE,
+        json!({
+            "order": {
+                "lineItems": [{
+                    "variantIdentifier": {
+                        "customId": {"namespace": "erp", "key": "label", "value": "NOT-AN-ID"}
+                    },
+                    "quantity": 1,
+                }]
+            }
+        }),
+    );
+    assert_eq!(non_id["data"]["orderCreate"]["order"], Value::Null);
+    assert_eq!(
+        non_id["data"]["orderCreate"]["userErrors"][0]["code"],
+        json!("INVALID"),
+        "{non_id}"
+    );
+
+    // 6. Non-existent `variantIdentifier.id` -> `VARIANT_IDENTIFIER_NOT_FOUND`.
+    let bad_id = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE,
+        json!({
+            "order": {
+                "lineItems": [{
+                    "variantIdentifier": {"id": "gid://shopify/ProductVariant/999999999"},
+                    "quantity": 1,
+                }]
+            }
+        }),
+    );
+    assert_eq!(bad_id["data"]["orderCreate"]["order"], Value::Null);
+    assert_eq!(
+        bad_id["data"]["orderCreate"]["userErrors"][0]["code"],
+        json!("VARIANT_IDENTIFIER_NOT_FOUND"),
+        "{bad_id}"
+    );
+
+    // 6. Providing both `variantId` and `variantIdentifier` returns `INVALID`.
+    let both = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE,
+        json!({
+            "order": {
+                "lineItems": [{
+                    "variantId": variant,
+                    "variantIdentifier": {
+                        "customId": {"namespace": "erp", "key": "listing_id", "value": "EXT-99"}
+                    },
+                    "quantity": 1,
+                }]
+            }
+        }),
+    );
+    assert_eq!(both["data"]["orderCreate"]["order"], Value::Null);
+    assert_eq!(
+        both["data"]["orderCreate"]["userErrors"][0]["code"],
+        json!("INVALID")
+    );
+
+    // 7. Providing `productId` together with `variantIdentifier` returns `INVALID`.
+    let with_product = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE,
+        json!({
+            "order": {
+                "lineItems": [{
+                    "productId": product,
+                    "variantIdentifier": {"id": variant},
+                    "quantity": 1,
+                }]
+            }
+        }),
+    );
+    assert_eq!(with_product["data"]["orderCreate"]["order"], Value::Null);
+    assert_eq!(
+        with_product["data"]["orderCreate"]["userErrors"][0]["code"],
+        json!("INVALID")
+    );
+}
+
+#[test]
+fn draft_orders_support_selling_plan_id_and_refuse_direct_completion_in_2027_01() {
+    use crate::admin::domains::test_support::run_version;
+
+    let mut shop = demo();
+    let (variant, _) = first_variant(&shop);
+    let variant_product = shop.get(&variant).unwrap()["product"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let other_variant = shop
+        .keys("ProductVariant")
+        .find(|id| {
+            *id != variant
+                && shop
+                    .get(id)
+                    .and_then(|v| v.get("product"))
+                    .and_then(Value::as_str)
+                    != Some(variant_product.as_str())
+        })
+        .unwrap()
+        .to_string();
+    let variant_price_cents = crate::admin::state::value::parse_cents(
+        shop.get(&variant).unwrap()["price"].as_str().unwrap(),
+    )
+    .unwrap();
+    let expected_computed = crate::admin::state::value::money_v2(
+        variant_price_cents - ((variant_price_cents as f64) * 10.0 / 100.0).round() as i64,
+        "USD",
+    );
+
+    // Create one recurring selling plan (10% off) and one fixed selling plan attached to `variant`.
+    let group = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($variant: ID!) {
+            sellingPlanGroupCreate(
+                input: {
+                    name: "Club",
+                    options: ["Plan"],
+                    sellingPlansToCreate: [
+                        {
+                            name: "Monthly 10% off",
+                            options: ["Monthly"],
+                            category: SUBSCRIPTION,
+                            billingPolicy: { recurring: { interval: MONTH, intervalCount: 1, minCycles: 2, maxCycles: 12 } },
+                            deliveryPolicy: { recurring: { interval: MONTH, intervalCount: 1 } },
+                            pricingPolicies: [{
+                                fixed: { adjustmentType: PERCENTAGE, adjustmentValue: { percentage: 10.0 } }
+                            }]
+                        },
+                        {
+                            name: "Pre-order",
+                            options: ["Pre-order"],
+                            category: PRE_ORDER,
+                            billingPolicy: { fixed: { checkoutCharge: { type: PERCENTAGE, value: { percentage: 100.0 } } } },
+                            deliveryPolicy: { fixed: { fulfillmentTrigger: ASAP } }
+                        }
+                    ]
+                },
+                resources: { productVariantIds: [$variant] }
+            ) {
+                sellingPlanGroup { sellingPlans(first: 5) { nodes { id name } } }
+                userErrors { field message code }
+            }
+        }"#,
+        json!({"variant": variant}),
+    );
+    assert_eq!(
+        group["data"]["sellingPlanGroupCreate"]["userErrors"],
+        json!([]),
+        "{group}"
+    );
+    let plans =
+        group["data"]["sellingPlanGroupCreate"]["sellingPlanGroup"]["sellingPlans"]["nodes"]
+            .as_array()
+            .unwrap();
+    let recurring_plan = plans[0]["id"].as_str().unwrap().to_string();
+    let fixed_plan = plans[1]["id"].as_str().unwrap().to_string();
+
+    // 1. `draftOrderCalculate` exposes `CalculatedDraftOrderLineItem.sellingPlanApplication`.
+    let calc = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($input: DraftOrderInput!) {
+            draftOrderCalculate(input: $input) {
+                calculatedDraftOrder {
+                    lineItems {
+                        title
+                        sellingPlanApplication {
+                            sellingPlanId
+                            name
+                            basePrice { amount currencyCode }
+                            billingPolicy {
+                                ... on DraftOrderSellingPlanRecurringBillingPolicy {
+                                    interval intervalCount minCycles maxCycles
+                                }
+                            }
+                            priceAdjustments { afterCycle computedPrice { amount currencyCode } }
+                        }
+                    }
+                }
+                userErrors { field message }
+            }
+        }"#,
+        json!({
+            "input": {
+                "lineItems": [
+                    {"variantId": variant, "quantity": 1, "sellingPlanId": recurring_plan},
+                    {"variantId": variant, "quantity": 1}
+                ]
+            }
+        }),
+    );
+    assert_eq!(
+        calc["data"]["draftOrderCalculate"]["userErrors"],
+        json!([]),
+        "{calc}"
+    );
+    assert_eq!(
+        calc["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{calc}"
+    );
+    let calc_lines = &calc["data"]["draftOrderCalculate"]["calculatedDraftOrder"]["lineItems"];
+    assert_eq!(
+        calc_lines[0]["sellingPlanApplication"]["sellingPlanId"],
+        json!(recurring_plan)
+    );
+    assert_eq!(
+        calc_lines[0]["sellingPlanApplication"]["name"],
+        json!("Monthly 10% off")
+    );
+    assert_eq!(
+        calc_lines[0]["sellingPlanApplication"]["billingPolicy"],
+        json!({"interval": "MONTH", "intervalCount": 1, "minCycles": 2, "maxCycles": 12})
+    );
+    assert_eq!(
+        calc_lines[0]["sellingPlanApplication"]["priceAdjustments"][0]["afterCycle"],
+        json!(0)
+    );
+    assert_eq!(
+        calc_lines[0]["sellingPlanApplication"]["priceAdjustments"][0]["computedPrice"],
+        expected_computed
+    );
+    assert_eq!(calc_lines[1]["sellingPlanApplication"], Value::Null);
+
+    // 2. `draftOrderCreate` persists `sellingPlanApplication`, and `draftOrderComplete` refuses it.
+    let customer = shop.keys("Customer").next().unwrap().to_string();
+    let created = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($input: DraftOrderInput!) {
+            draftOrderCreate(input: $input) {
+                draftOrder {
+                    id
+                    status
+                    lineItems(first: 5) {
+                        nodes {
+                            sellingPlanApplication {
+                                sellingPlanId
+                                name
+                                billingPolicy {
+                                    ... on DraftOrderSellingPlanRecurringBillingPolicy { interval intervalCount }
+                                }
+                                priceAdjustments { afterCycle computedPrice { amount currencyCode } }
+                            }
+                        }
+                    }
+                }
+                userErrors { field message }
+            }
+        }"#,
+        json!({
+            "input": {
+                "purchasingEntity": {"customerId": customer},
+                "lineItems": [{"variantId": variant, "quantity": 1, "sellingPlanId": recurring_plan}]
+            }
+        }),
+    );
+    assert_eq!(
+        created["data"]["draftOrderCreate"]["userErrors"],
+        json!([]),
+        "{created}"
+    );
+    assert_eq!(
+        created["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{created}"
+    );
+    let draft_id = created["data"]["draftOrderCreate"]["draftOrder"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let created_app = &created["data"]["draftOrderCreate"]["draftOrder"]["lineItems"]["nodes"][0]["sellingPlanApplication"];
+    assert_eq!(created_app["sellingPlanId"], json!(recurring_plan));
+    assert_eq!(
+        created_app["priceAdjustments"][0]["computedPrice"],
+        expected_computed
+    );
+
+    let completed = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($id: ID!) {
+            draftOrderComplete(id: $id) {
+                draftOrder { id status order { id } }
+                userErrors { field message }
+            }
+        }"#,
+        json!({"id": draft_id}),
+    );
+    assert_eq!(
+        completed["data"]["draftOrderComplete"]["draftOrder"],
+        Value::Null,
+        "{completed}"
+    );
+    assert!(
+        !completed["data"]["draftOrderComplete"]["userErrors"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{completed}"
+    );
+
+    // 3. Removing the selling plan via `draftOrderUpdate` allows completion.
+    let updated = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($id: ID!, $input: DraftOrderInput!) {
+            draftOrderUpdate(id: $id, input: $input) {
+                draftOrder {
+                    lineItems(first: 5) { nodes { sellingPlanApplication { sellingPlanId } } }
+                }
+                userErrors { field message }
+            }
+        }"#,
+        json!({"id": draft_id, "input": {"lineItems": [{"variantId": variant, "quantity": 1}]}}),
+    );
+    assert_eq!(
+        updated["data"]["draftOrderUpdate"]["userErrors"],
+        json!([]),
+        "{updated}"
+    );
+    assert_eq!(
+        updated["data"]["draftOrderUpdate"]["draftOrder"]["lineItems"]["nodes"][0]["sellingPlanApplication"],
+        Value::Null
+    );
+    let completed_after = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($id: ID!) {
+            draftOrderComplete(id: $id) {
+                draftOrder { status order { id } }
+                userErrors { field message }
+            }
+        }"#,
+        json!({"id": draft_id}),
+    );
+    assert_eq!(
+        completed_after["data"]["draftOrderComplete"]["userErrors"],
+        json!([]),
+        "{completed_after}"
+    );
+    assert_eq!(
+        completed_after["data"]["draftOrderComplete"]["draftOrder"]["status"],
+        json!("COMPLETED")
+    );
+
+    // 4. Rejects selling plan on custom line item, unknown selling plan, fixed selling plan,
+    // unattached variant, `priceOverride`, and `generatePriceOverride: true`.
+    for bad_line in [
+        json!({"title": "Custom", "originalUnitPrice": "10.00", "quantity": 1, "sellingPlanId": recurring_plan}),
+        json!({"variantId": variant, "quantity": 1, "sellingPlanId": "gid://shopify/SellingPlan/999999"}),
+        json!({"variantId": variant, "quantity": 1, "sellingPlanId": fixed_plan}),
+        json!({"variantId": other_variant, "quantity": 1, "sellingPlanId": recurring_plan}),
+        json!({"variantId": variant, "quantity": 1, "sellingPlanId": recurring_plan, "priceOverride": {"amount": "5.00", "currencyCode": "USD"}}),
+        json!({"variantId": variant, "quantity": 1, "sellingPlanId": recurring_plan, "generatePriceOverride": true}),
+    ] {
+        let bad = run_version(
+            &mut shop,
+            "2027-01",
+            r#"mutation($input: DraftOrderInput!) {
+                draftOrderCreate(input: $input) {
+                    draftOrder { id }
+                    userErrors { field message }
+                }
+            }"#,
+            json!({"input": {"lineItems": [bad_line]}}),
+        );
+        assert_eq!(
+            bad["data"]["draftOrderCreate"]["draftOrder"],
+            Value::Null,
+            "{bad}"
+        );
+        assert!(
+            !bad["data"]["draftOrderCreate"]["userErrors"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{bad}"
+        );
+    }
+
+    // 5. Rejects B2B drafts (`purchasingEntity.purchasingCompany`) combined with `sellingPlanId`
+    // on both `draftOrderCreate` and `draftOrderUpdate` (adding selling plan to a B2B draft or
+    // adding a purchasing company to a selling-plan draft).
+    let companies = run(
+        &mut shop,
+        "{ companies(first: 1) { nodes { id locations(first: 1) { nodes { id } } contacts(first: 1) { nodes { id } } } } }",
+        json!({}),
+    );
+    let company = &companies["data"]["companies"]["nodes"][0];
+    let purchasing_company = json!({
+        "purchasingCompany": {
+            "companyId": company["id"],
+            "companyLocationId": company["locations"]["nodes"][0]["id"],
+            "companyContactId": company["contacts"]["nodes"][0]["id"],
+        }
+    });
+    let b2b_create = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($input: DraftOrderInput!) {
+            draftOrderCreate(input: $input) {
+                draftOrder { id }
+                userErrors { field message }
+            }
+        }"#,
+        json!({
+            "input": {
+                "purchasingEntity": purchasing_company,
+                "lineItems": [{"variantId": variant, "quantity": 1, "sellingPlanId": recurring_plan}]
+            }
+        }),
+    );
+    assert_eq!(
+        b2b_create["data"]["draftOrderCreate"]["draftOrder"],
+        Value::Null,
+        "{b2b_create}"
+    );
+    assert!(
+        !b2b_create["data"]["draftOrderCreate"]["userErrors"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{b2b_create}"
+    );
+
+    // Existing B2B draft cannot be updated to add a selling plan line.
+    let b2b_draft = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($input: DraftOrderInput!) {
+            draftOrderCreate(input: $input) {
+                draftOrder { id }
+                userErrors { field message }
+            }
+        }"#,
+        json!({
+            "input": {
+                "purchasingEntity": purchasing_company,
+                "lineItems": [{"variantId": variant, "quantity": 1}]
+            }
+        }),
+    );
+    assert_eq!(
+        b2b_draft["data"]["draftOrderCreate"]["userErrors"],
+        json!([]),
+        "{b2b_draft}"
+    );
+    let b2b_draft_id = b2b_draft["data"]["draftOrderCreate"]["draftOrder"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let b2b_add_plan = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($id: ID!, $input: DraftOrderInput!) {
+            draftOrderUpdate(id: $id, input: $input) {
+                draftOrder { id }
+                userErrors { field message }
+            }
+        }"#,
+        json!({
+            "id": b2b_draft_id,
+            "input": {"lineItems": [{"variantId": variant, "quantity": 1, "sellingPlanId": recurring_plan}]}
+        }),
+    );
+    assert_eq!(
+        b2b_add_plan["data"]["draftOrderUpdate"]["draftOrder"],
+        Value::Null,
+        "{b2b_add_plan}"
+    );
+    assert!(
+        !b2b_add_plan["data"]["draftOrderUpdate"]["userErrors"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{b2b_add_plan}"
+    );
+
+    // Existing selling-plan draft cannot be updated to attach a B2B purchasing company.
+    let plan_draft = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($input: DraftOrderInput!) {
+            draftOrderCreate(input: $input) {
+                draftOrder { id }
+                userErrors { field message }
+            }
+        }"#,
+        json!({
+            "input": {"lineItems": [{"variantId": variant, "quantity": 1, "sellingPlanId": recurring_plan}]}
+        }),
+    );
+    let plan_draft_id = plan_draft["data"]["draftOrderCreate"]["draftOrder"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let plan_add_b2b = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($id: ID!, $input: DraftOrderInput!) {
+            draftOrderUpdate(id: $id, input: $input) {
+                draftOrder { id }
+                userErrors { field message }
+            }
+        }"#,
+        json!({
+            "id": plan_draft_id,
+            "input": {"purchasingEntity": purchasing_company}
+        }),
+    );
+    assert_eq!(
+        plan_add_b2b["data"]["draftOrderUpdate"]["draftOrder"],
+        Value::Null,
+        "{plan_add_b2b}"
+    );
+    assert!(
+        !plan_add_b2b["data"]["draftOrderUpdate"]["userErrors"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{plan_add_b2b}"
+    );
+}
+
+#[test]
+fn fulfillment_order_destination_exposes_province_code_without_defaulting_in_2027_01() {
+    use crate::admin::domains::test_support::run_version;
+
+    let mut shop = demo();
+    let (variant, _) = first_variant(&shop);
+
+    // 1. Order with `provinceCode` populates `FulfillmentOrderDestination.provinceCode`.
+    let created = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($order: OrderCreateOrderInput!) {
+            orderCreate(order: $order) {
+                order {
+                    id
+                    fulfillmentOrders(first: 2) {
+                        nodes {
+                            destination { province provinceCode countryCode }
+                        }
+                    }
+                }
+                userErrors { field message code }
+            }
+        }"#,
+        json!({
+            "order": {
+                "lineItems": [{"variantId": variant, "quantity": 1}],
+                "shippingAddress": {
+                    "firstName": "Ada",
+                    "lastName": "Lovelace",
+                    "address1": "100 King St W",
+                    "city": "Toronto",
+                    "province": "Ontario",
+                    "provinceCode": "ON",
+                    "countryCode": "CA",
+                    "zip": "M5X 1A9"
+                }
+            }
+        }),
+    );
+    assert_eq!(
+        created["data"]["orderCreate"]["userErrors"],
+        json!([]),
+        "{created}"
+    );
+    assert_eq!(
+        created["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{created}"
+    );
+    let order_id = created["data"]["orderCreate"]["order"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        created["data"]["orderCreate"]["order"]["fulfillmentOrders"]["nodes"][0]["destination"],
+        json!({"province": "Ontario", "provinceCode": "ON", "countryCode": "CA"})
+    );
+
+    // 2. Updating shipping address without `provinceCode` sets `provinceCode: null` without defaulting.
+    let updated = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($input: OrderInput!) {
+            orderUpdate(input: $input) {
+                order {
+                    fulfillmentOrders(first: 2) {
+                        nodes {
+                            destination { province provinceCode countryCode }
+                        }
+                    }
+                }
+                userErrors { field message }
+            }
+        }"#,
+        json!({
+            "input": {
+                "id": order_id,
+                "shippingAddress": {
+                    "address1": "1 rue de Rivoli",
+                    "city": "Paris",
+                    "countryCode": "FR",
+                    "zip": "75001"
+                }
+            }
+        }),
+    );
+    assert_eq!(
+        updated["data"]["orderUpdate"]["userErrors"],
+        json!([]),
+        "{updated}"
+    );
+    assert_eq!(
+        updated["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{updated}"
+    );
+    assert_eq!(
+        updated["data"]["orderUpdate"]["order"]["fulfillmentOrders"]["nodes"][0]["destination"],
+        json!({"province": null, "provinceCode": null, "countryCode": "FR"})
+    );
+}

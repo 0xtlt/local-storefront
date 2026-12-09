@@ -2848,3 +2848,286 @@ fn replace_across_file_types_is_rejected_without_creating_duplicate_paths() {
     assert_eq!(count_matching(&mut shop), 1);
     assert_eq!(count_total(&mut shop), total_before);
 }
+
+#[test]
+fn metaobject_definition_analytics_queryable_capability_in_2027_01() {
+    use crate::admin::domains::test_support::{demo, run_version};
+
+    let mut shop = demo();
+
+    const CREATE_DEF: &str = r#"mutation($definition: MetaobjectDefinitionCreateInput!) {
+        metaobjectDefinitionCreate(definition: $definition) {
+            metaobjectDefinition {
+                id
+                capabilities {
+                    analyticsQueryable { eligible enabled }
+                }
+            }
+            userErrors { field message code }
+        }
+    }"#;
+    const UPDATE_DEF: &str = r#"mutation($id: ID!, $definition: MetaobjectDefinitionUpdateInput!) {
+        metaobjectDefinitionUpdate(id: $id, definition: $definition) {
+            metaobjectDefinition {
+                id
+                capabilities {
+                    analyticsQueryable { eligible enabled }
+                }
+            }
+            userErrors { field message code }
+        }
+    }"#;
+
+    // 1. Eligible definition (has compatible scalar field) can enable `analyticsQueryable`.
+    let created = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE_DEF,
+        json!({
+            "definition": {
+                "type": "analytics_item",
+                "fieldDefinitions": [{"key": "label", "type": "single_line_text_field"}],
+                "capabilities": {"analyticsQueryable": {"enabled": true}}
+            }
+        }),
+    );
+    assert_eq!(
+        created["data"]["metaobjectDefinitionCreate"]["userErrors"],
+        json!([]),
+        "{created}"
+    );
+    assert_eq!(
+        created["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{created}"
+    );
+    assert_eq!(
+        created["data"]["metaobjectDefinitionCreate"]["metaobjectDefinition"]["capabilities"]["analyticsQueryable"],
+        json!({"eligible": true, "enabled": true})
+    );
+    let eligible_id = created["data"]["metaobjectDefinitionCreate"]["metaobjectDefinition"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 2. Toggle off and back on via `metaobjectDefinitionUpdate`.
+    let disabled = run_version(
+        &mut shop,
+        "2027-01",
+        UPDATE_DEF,
+        json!({
+            "id": eligible_id,
+            "definition": {"capabilities": {"analyticsQueryable": {"enabled": false}}}
+        }),
+    );
+    assert_eq!(
+        disabled["data"]["metaobjectDefinitionUpdate"]["userErrors"],
+        json!([])
+    );
+    assert_eq!(
+        disabled["data"]["metaobjectDefinitionUpdate"]["metaobjectDefinition"]["capabilities"]["analyticsQueryable"],
+        json!({"eligible": true, "enabled": false})
+    );
+
+    // 3. Ineligible definition (only `json` field) refuses `analyticsQueryable: { enabled: true }`
+    // with `CAPABILITY_NOT_ELIGIBLE`.
+    let refused_create = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE_DEF,
+        json!({
+            "definition": {
+                "type": "blob_only",
+                "fieldDefinitions": [{"key": "payload", "type": "json"}],
+                "capabilities": {"analyticsQueryable": {"enabled": true}}
+            }
+        }),
+    );
+    assert_eq!(
+        refused_create["data"]["metaobjectDefinitionCreate"]["metaobjectDefinition"],
+        Value::Null
+    );
+    assert_eq!(
+        refused_create["data"]["metaobjectDefinitionCreate"]["userErrors"][0]["code"],
+        json!("CAPABILITY_NOT_ELIGIBLE"),
+        "{refused_create}"
+    );
+
+    // 4. Creating an ineligible definition without enabling succeeds with `eligible: false, enabled: false`.
+    let ineligible = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE_DEF,
+        json!({
+            "definition": {
+                "type": "blob_only",
+                "fieldDefinitions": [{"key": "payload", "type": "json"}]
+            }
+        }),
+    );
+    assert_eq!(
+        ineligible["data"]["metaobjectDefinitionCreate"]["userErrors"],
+        json!([])
+    );
+    assert_eq!(
+        ineligible["data"]["metaobjectDefinitionCreate"]["metaobjectDefinition"]["capabilities"]["analyticsQueryable"],
+        json!({"eligible": false, "enabled": false})
+    );
+    let ineligible_id =
+        ineligible["data"]["metaobjectDefinitionCreate"]["metaobjectDefinition"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+    // 5. Updating ineligible definition to enable `analyticsQueryable` returns `CAPABILITY_NOT_ELIGIBLE`.
+    let refused_update = run_version(
+        &mut shop,
+        "2027-01",
+        UPDATE_DEF,
+        json!({
+            "id": ineligible_id,
+            "definition": {"capabilities": {"analyticsQueryable": {"enabled": true}}}
+        }),
+    );
+    assert_eq!(
+        refused_update["data"]["metaobjectDefinitionUpdate"]["metaobjectDefinition"],
+        Value::Null
+    );
+    assert_eq!(
+        refused_update["data"]["metaobjectDefinitionUpdate"]["userErrors"][0]["code"],
+        json!("CAPABILITY_NOT_ELIGIBLE"),
+        "{refused_update}"
+    );
+
+    // 6. Adding an eligible field while enabling succeeds.
+    let now_eligible = run_version(
+        &mut shop,
+        "2027-01",
+        UPDATE_DEF,
+        json!({
+            "id": ineligible_id,
+            "definition": {
+                "fieldDefinitions": [{"create": {"key": "score", "type": "number_integer"}}],
+                "capabilities": {"analyticsQueryable": {"enabled": true}}
+            }
+        }),
+    );
+    assert_eq!(
+        now_eligible["data"]["metaobjectDefinitionUpdate"]["userErrors"],
+        json!([]),
+        "{now_eligible}"
+    );
+    assert_eq!(
+        now_eligible["data"]["metaobjectDefinitionUpdate"]["metaobjectDefinition"]["capabilities"]
+            ["analyticsQueryable"],
+        json!({"eligible": true, "enabled": true})
+    );
+
+    // 7. Eligible `list.*` field types (`list.single_line_text_field`, `list.number_integer`,
+    // `list.number_decimal`) make a definition eligible, while `money`, `metaobject_reference`,
+    // and `variant_reference` do not.
+    let list_def = run_version(
+        &mut shop,
+        "2027-01",
+        CREATE_DEF,
+        json!({
+            "definition": {
+                "type": "tag_list_metric",
+                "fieldDefinitions": [{"key": "tags", "type": "list.single_line_text_field"}],
+                "capabilities": {"analyticsQueryable": {"enabled": true}}
+            }
+        }),
+    );
+    assert_eq!(
+        list_def["data"]["metaobjectDefinitionCreate"]["userErrors"],
+        json!([]),
+        "{list_def}"
+    );
+    assert_eq!(
+        list_def["data"]["metaobjectDefinitionCreate"]["metaobjectDefinition"]["capabilities"]["analyticsQueryable"],
+        json!({"eligible": true, "enabled": true})
+    );
+
+    for (def_type, field_type, validations) in [
+        ("price_only", "money", json!([])),
+        (
+            "meta_ref_only",
+            "metaobject_reference",
+            json!([{"name": "metaobject_definition_id", "value": eligible_id}]),
+        ),
+        ("variant_ref_only", "variant_reference", json!([])),
+    ] {
+        let refused = run_version(
+            &mut shop,
+            "2027-01",
+            CREATE_DEF,
+            json!({
+                "definition": {
+                    "type": def_type,
+                    "fieldDefinitions": [{"key": "ref", "type": field_type, "validations": validations}],
+                    "capabilities": {"analyticsQueryable": {"enabled": true}}
+                }
+            }),
+        );
+        assert_eq!(
+            refused["data"]["metaobjectDefinitionCreate"]["userErrors"][0]["code"],
+            json!("CAPABILITY_NOT_ELIGIBLE"),
+            "{def_type} ({field_type}): {refused}"
+        );
+    }
+
+    // 8. Pre-existing definition lacking stored `lsfAnalyticsQueryable` computes `eligible`
+    // dynamically from its `fieldDefinitions` with `enabled: false`.
+    let legacy_id = shop.new_gid("MetaobjectDefinition");
+    let now = shop.timestamp();
+    shop.insert(crate::admin::state::value::object(json!({
+        "__typename": "MetaobjectDefinition",
+        "id": legacy_id,
+        "type": "legacy_with_text",
+        "name": "Legacy With Text",
+        "description": null,
+        "displayNameKey": "label",
+        "fieldDefinitions": [{
+            "key": "label",
+            "name": "Label",
+            "description": null,
+            "required": false,
+            "type": {"name": "single_line_text_field", "category": "TEXT"},
+            "validations": [],
+            "capabilities": {"adminFilterable": {"eligible": true, "enabled": false}},
+        }],
+        "hasThumbnailField": false,
+        "metaobjects": [],
+        "metaobjectsCount": 0,
+        "capabilities": {
+            "publishable": {"enabled": false},
+            "translatable": {"enabled": false},
+            "renderable": {"enabled": false, "data": null},
+            "onlineStore": {"enabled": false, "data": null},
+        },
+        "access": {"admin": "MERCHANT_READ_WRITE", "storefront": "NONE"},
+        "createdByApp": null,
+        "standardTemplate": null,
+        "createdAt": now,
+        "updatedAt": now,
+    })));
+    let legacy_read = run_version(
+        &mut shop,
+        "2027-01",
+        r#"query($id: ID!) {
+            metaobjectDefinition(id: $id) {
+                capabilities { analyticsQueryable { eligible enabled } }
+            }
+        }"#,
+        json!({"id": legacy_id}),
+    );
+    assert_eq!(
+        legacy_read["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{legacy_read}"
+    );
+    assert_eq!(
+        legacy_read["data"]["metaobjectDefinition"]["capabilities"]["analyticsQueryable"],
+        json!({"eligible": true, "enabled": false})
+    );
+}

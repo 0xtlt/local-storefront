@@ -45,13 +45,18 @@ use super::model::{self, NewTransaction, array, field_cents, int, text};
 use super::refunds::{self, RefundLine, RefundSpec};
 use super::{FinancialStatus, FulfillmentState, LineDraft, OrderDraft, ShippingDraft};
 use crate::admin::domains::catalog::{gids, tags_of};
-use crate::admin::graphql::{FieldContext, FieldError};
-use crate::admin::resolve::{Mutation, Registry, UserError, payload};
+use crate::admin::graphql::{FieldContext, FieldError, Output};
+use crate::admin::resolve::{Mutation, Obj, Registry, ShopResolver, UserError, payload};
 use crate::admin::state::{ShopState, value};
 
 pub fn register(registry: &mut Registry) {
     registry
         .mutation("orderCreate", order_create)
+        .field(
+            "FulfillmentOrderDestination",
+            "provinceCode",
+            destination_province_code,
+        )
         .mutation("orderUpdate", order_update)
         .mutation("orderCancel", order_cancel)
         .mutation("orderClose", |m, ctx| set_closed(m, ctx, true))
@@ -165,8 +170,34 @@ fn address_gid(order: &str, kind: &str) -> String {
     )
 }
 
+/// `FulfillmentOrderDestination.provinceCode`: reads `lsfProvinceCode` (or `provinceCode`)
+/// without defaulting when absent.
+fn destination_province_code(
+    r: &ShopResolver<'_>,
+    _ctx: &FieldContext<'_>,
+    object: &Obj,
+) -> Result<Output<Obj>, FieldError> {
+    let code = r
+        .map_of(object)
+        .and_then(|record| {
+            record
+                .get("lsfProvinceCode")
+                .or_else(|| record.get("provinceCode"))
+        })
+        .and_then(Value::as_str)
+        .filter(|code| !code.is_empty());
+    Ok(match code {
+        Some(code) => Output::value(code),
+        None => Output::Null,
+    })
+}
+
 /// A `FulfillmentOrderDestination` of a shipping address.
 pub fn destination(address: &Value, id: Value, email: Value) -> Value {
+    let province_code = address
+        .get("provinceCode")
+        .and_then(Value::as_str)
+        .filter(|code| !code.is_empty());
     json!({
         "id": id,
         "firstName": address.get("firstName"),
@@ -176,6 +207,7 @@ pub fn destination(address: &Value, id: Value, email: Value) -> Value {
         "address2": address.get("address2"),
         "city": address.get("city"),
         "province": address.get("province"),
+        "lsfProvinceCode": province_code,
         "zip": address.get("zip"),
         "countryCode": address.get("countryCodeV2"),
         "phone": address.get("phone"),
@@ -795,6 +827,75 @@ fn delete_order(state: &mut ShopState, order: &str) {
     }
 }
 
+/// Outcome of resolving a `ProductVariantIdentifierInput` (`id` or `customId`).
+enum VariantIdentifierError {
+    MissingIdentifier,
+    MissingDefinition,
+    NotFound(&'static str),
+}
+
+/// Resolves a `ProductVariantIdentifierInput` (`id` or `customId`) to its `ProductVariant` GID.
+///
+/// For `customId`, verifies that an `id`-type `MetafieldDefinition` exists on `PRODUCTVARIANT`
+/// for `(namespace, key)` (defaulting namespace to `$app`), returning
+/// [`VariantIdentifierError::MissingDefinition`] if absent, and
+/// [`VariantIdentifierError::NotFound`] if the definition exists but no variant has that value.
+fn resolve_variant_identifier(
+    state: &ShopState,
+    identifier: &Value,
+) -> Result<String, VariantIdentifierError> {
+    if let Some(id) = identifier.get("id").and_then(Value::as_str) {
+        return (state.type_of(id) == Some("ProductVariant"))
+            .then(|| id.to_string())
+            .ok_or(VariantIdentifierError::NotFound("id"));
+    }
+    if let Some(custom) = identifier.get("customId").filter(|v| !v.is_null()) {
+        let namespace = crate::admin::domains::content::admin_namespace(
+            state.app_id(),
+            custom
+                .get("namespace")
+                .and_then(Value::as_str)
+                .unwrap_or("$app"),
+        );
+        let Some(key) = custom.get("key").and_then(Value::as_str) else {
+            return Err(VariantIdentifierError::MissingDefinition);
+        };
+        let has_id_definition = crate::admin::domains::content::metafields::find_definition(
+            state,
+            "PRODUCTVARIANT",
+            &namespace,
+            key,
+        )
+        .and_then(|id| state.get(&id))
+        .and_then(|definition| definition.get("type").and_then(|kind| kind.get("name")))
+        .and_then(Value::as_str)
+            == Some("id");
+        if !has_id_definition {
+            return Err(VariantIdentifierError::MissingDefinition);
+        }
+        let Some(wanted) = custom.get("value").and_then(Value::as_str) else {
+            return Err(VariantIdentifierError::NotFound("customId"));
+        };
+        return state
+            .keys("ProductVariant")
+            .find_map(|variant| {
+                let record = state.get(variant)?;
+                gids(record.get("metafields"))
+                    .iter()
+                    .filter_map(|metafield| state.get(metafield))
+                    .any(|metafield| {
+                        text(metafield, "type") == Some("id")
+                            && text(metafield, "namespace") == Some(namespace.as_str())
+                            && text(metafield, "key") == Some(key)
+                            && text(metafield, "value") == Some(wanted)
+                    })
+                    .then(|| variant.to_string())
+            })
+            .ok_or(VariantIdentifierError::NotFound("customId"));
+    }
+    Err(VariantIdentifierError::MissingIdentifier)
+}
+
 /// `orderCreate`: an order imported by the app, made the way the seed makes the orders of the
 /// store data ([`super::insert_order`]).
 ///
@@ -881,10 +982,18 @@ fn order_create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<V
             let lines: Vec<(String, i64)> = array(&input, "lineItems")
                 .iter()
                 .filter_map(|item| {
-                    Some((
-                        item.get("variantId")?.as_str()?.to_string(),
-                        item.get("quantity")?.as_i64()?,
-                    ))
+                    let variant = item
+                        .get("variantId")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| {
+                            item.get("variantIdentifier")
+                                .filter(|v| !v.is_null())
+                                .and_then(|identifier| {
+                                    resolve_variant_identifier(state, identifier).ok()
+                                })
+                        })?;
+                    Some((variant, item.get("quantity")?.as_i64()?))
                 })
                 .collect();
             model::fulfilling_location(state, &lines)
@@ -950,8 +1059,55 @@ fn order_create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<V
                 .collect(),
             ..LineDraft::default()
         };
-        if let Some(variant) = get("variantId") {
-            let Some(variant_record) = state.get_of(variant, "ProductVariant") else {
+        let variant_identifier = item.get("variantIdentifier").filter(|v| !v.is_null());
+        let resolved_variant = if let Some(identifier) = variant_identifier {
+            if get("variantId").is_some() || get("productId").is_some() {
+                errors.push(
+                    UserError::new(
+                        &[&path[..], &["variantIdentifier"]].concat(),
+                        "Cannot provide variantIdentifier together with variantId or productId",
+                    )
+                    .code("INVALID"),
+                );
+                continue;
+            }
+            match resolve_variant_identifier(state, identifier) {
+                Ok(id) => Some(id),
+                Err(VariantIdentifierError::MissingDefinition) => {
+                    errors.push(
+                        UserError::new(
+                            &[&path[..], &["variantIdentifier", "customId"]].concat(),
+                            "Custom ID requires an id-type metafield definition for product variants",
+                        )
+                        .code("INVALID"),
+                    );
+                    continue;
+                }
+                Err(VariantIdentifierError::NotFound(field)) => {
+                    errors.push(
+                        UserError::new(
+                            &[&path[..], &["variantIdentifier", field]].concat(),
+                            "Variant could not be resolved from the provided variant identifier",
+                        )
+                        .code("VARIANT_IDENTIFIER_NOT_FOUND"),
+                    );
+                    continue;
+                }
+                Err(VariantIdentifierError::MissingIdentifier) => {
+                    errors.push(
+                        UserError::new(
+                            &[&path[..], &["variantIdentifier"]].concat(),
+                            "Variant identifier must specify id or customId",
+                        )
+                        .code("INVALID"),
+                    );
+                    continue;
+                }
+            }
+        } else if let Some(variant) = get("variantId") {
+            if state.type_of(variant) == Some("ProductVariant") {
+                Some(variant.to_string())
+            } else {
                 // lsf's wording.
                 errors.push(
                     UserError::new(
@@ -961,6 +1117,13 @@ fn order_create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<V
                     .code("INVALID"),
                 );
                 continue;
+            }
+        } else {
+            None
+        };
+        if let Some(variant) = resolved_variant {
+            let Some(variant_record) = state.get_of(&variant, "ProductVariant") else {
+                continue;
             };
             let product = text(variant_record, "product").map(str::to_string);
             let product_record = product.as_deref().and_then(|product| state.get(product));
@@ -968,7 +1131,7 @@ fn order_create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<V
             let inventory = item_gid.as_deref().and_then(|item| state.get(item));
             let variant_title = text(variant_record, "title").unwrap_or_default();
             line.product = product.clone();
-            line.variant = Some(variant.to_string());
+            line.variant = Some(variant.clone());
             line.inventory_item = item_gid.clone();
             line.title = get("title")
                 .or_else(|| product_record.and_then(|product| text(product, "title")))
@@ -1012,7 +1175,7 @@ fn order_create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<V
             // order across locations is not documented: lsf checks the one it commits at); a
             // bundle's components (`model::short_parts`).
             if behaviour == "DECREMENT_OBEYING_POLICY"
-                && !model::short_parts(state, variant, location.as_deref(), quantity).is_empty()
+                && !model::short_parts(state, &variant, location.as_deref(), quantity).is_empty()
             {
                 // lsf's wording.
                 errors.push(

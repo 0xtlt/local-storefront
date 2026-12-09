@@ -1596,3 +1596,135 @@ fn product_subscriber_status_reflects_subscription_contracts_and_segments() {
         &jane
     ));
 }
+
+#[test]
+fn identity_provider_subject_delete_unlinks_subject_and_handles_not_found_in_2027_01() {
+    use crate::admin::domains::test_support::run_version;
+    use crate::admin::state::value;
+
+    let (_, mut shop) = demo();
+    let customers: Vec<String> = shop.keys("Customer").map(str::to_string).collect();
+    let customer = customers[0].clone();
+    let other_customer = customers[1].clone();
+
+    // Seed two `IdentityProviderSubject` nodes linked to `customer`.
+    let sub1 = shop.new_gid("IdentityProviderSubject");
+    let sub2 = shop.new_gid("IdentityProviderSubject");
+    let now = shop.timestamp();
+    shop.insert(value::object(json!({
+        "__typename": "IdentityProviderSubject",
+        "id": sub1,
+        "providerName": "Okta",
+        "subject": "okta|user-1",
+        "createdAt": now,
+        "updatedAt": now,
+    })));
+    shop.insert(value::object(json!({
+        "__typename": "IdentityProviderSubject",
+        "id": sub2,
+        "providerName": "Google",
+        "subject": "google|user-1",
+        "createdAt": now,
+        "updatedAt": now,
+    })));
+    shop.get_mut(&customer)
+        .unwrap()
+        .insert("identityProviderSubjects".into(), json!([sub1, sub2]));
+    shop.take_events();
+
+    const DELETE: &str = r#"mutation($customerId: ID!, $id: ID!) {
+        identityProviderSubjectDelete(customerId: $customerId, id: $id) {
+            deletedIdentityProviderSubjectId
+            customer {
+                id
+                identityProviderSubjects { id providerName subject }
+            }
+            userErrors { field message code }
+        }
+    }"#;
+
+    // 1. Delete `sub1` from `customer`: succeeds, leaves `sub2`, removes node, emits `customers/update`.
+    let deleted = run_version(
+        &mut shop,
+        "2027-01",
+        DELETE,
+        json!({"customerId": customer, "id": sub1}),
+    );
+    assert_eq!(
+        deleted["data"]["identityProviderSubjectDelete"]["userErrors"],
+        json!([]),
+        "{deleted}"
+    );
+    assert_eq!(
+        deleted["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{deleted}"
+    );
+    assert_eq!(
+        deleted["data"]["identityProviderSubjectDelete"]["deletedIdentityProviderSubjectId"],
+        json!(sub1)
+    );
+    assert_eq!(
+        deleted["data"]["identityProviderSubjectDelete"]["customer"]["identityProviderSubjects"],
+        json!([{"id": sub2, "providerName": "Google", "subject": "google|user-1"}])
+    );
+    assert!(shop.get(&sub1).is_none());
+    assert_eq!(topics(&mut shop), ["customers/update"]);
+
+    // 2. Deleting `sub1` again returns `NOT_FOUND`.
+    let again = run_version(
+        &mut shop,
+        "2027-01",
+        DELETE,
+        json!({"customerId": customer, "id": sub1}),
+    );
+    assert_eq!(
+        again["data"]["identityProviderSubjectDelete"]["deletedIdentityProviderSubjectId"],
+        Value::Null
+    );
+    assert_eq!(
+        again["data"]["identityProviderSubjectDelete"]["customer"],
+        Value::Null
+    );
+    assert_eq!(
+        again["data"]["identityProviderSubjectDelete"]["userErrors"][0]["code"],
+        json!("NOT_FOUND")
+    );
+    assert_eq!(
+        again["data"]["identityProviderSubjectDelete"]["userErrors"][0]["field"],
+        Value::Null
+    );
+
+    // 3. Deleting `sub2` using the wrong customer returns `NOT_FOUND` (`field: null`) and leaves `sub2` intact.
+    let wrong_customer = run_version(
+        &mut shop,
+        "2027-01",
+        DELETE,
+        json!({"customerId": other_customer, "id": sub2}),
+    );
+    assert_eq!(
+        wrong_customer["data"]["identityProviderSubjectDelete"]["userErrors"][0]["code"],
+        json!("NOT_FOUND")
+    );
+    assert_eq!(
+        wrong_customer["data"]["identityProviderSubjectDelete"]["userErrors"][0]["field"],
+        Value::Null
+    );
+    assert!(shop.get(&sub2).is_some());
+
+    // 4. Deleting for a nonexistent customer returns `NOT_FOUND` (`field: null`).
+    let bad_customer = run_version(
+        &mut shop,
+        "2027-01",
+        DELETE,
+        json!({"customerId": "gid://shopify/Customer/999999999", "id": sub2}),
+    );
+    assert_eq!(
+        bad_customer["data"]["identityProviderSubjectDelete"]["userErrors"][0]["code"],
+        json!("NOT_FOUND")
+    );
+    assert_eq!(
+        bad_customer["data"]["identityProviderSubjectDelete"]["userErrors"][0]["field"],
+        Value::Null
+    );
+}

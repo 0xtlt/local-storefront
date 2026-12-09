@@ -156,6 +156,7 @@ fn seed_customer(seed: &mut Seed, customer: &Customer) {
         "tags": customer.tags,
         "locale": store.primary_language().iso_code,
         "companyContactProfiles": contact.into_iter().collect::<Vec<_>>(),
+        "identityProviderSubjects": [],
         "orders": [],
         "createdAt": created,
         "updatedAt": created,

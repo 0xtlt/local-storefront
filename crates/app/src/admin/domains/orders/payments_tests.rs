@@ -1686,3 +1686,227 @@ fn a_credit_expiring_on_a_day_expires_at_the_shops_midnight() {
         json!(crate::admin::state::value::date_time(midnight))
     );
 }
+
+#[test]
+fn store_credit_notes_persist_without_defaulting_and_reject_note_too_long_in_2027_01() {
+    use crate::admin::domains::test_support::run_version;
+
+    let mut shop = demo();
+    let customer = shop.keys("Customer").next().unwrap().to_string();
+
+    const CREDIT_2027: &str = r#"mutation($id: ID!, $input: StoreCreditAccountCreditInput!) {
+        storeCreditAccountCredit(id: $id, creditInput: $input) {
+            storeCreditAccountTransaction { id note account { id balance { amount } } }
+            userErrors { field message code }
+        }
+    }"#;
+    const DEBIT_2027: &str = r#"mutation($id: ID!, $input: StoreCreditAccountDebitInput!) {
+        storeCreditAccountDebit(id: $id, debitInput: $input) {
+            storeCreditAccountTransaction { id note account { id balance { amount } } }
+            userErrors { field message code }
+        }
+    }"#;
+
+    // 1. Credit with a note.
+    let credited = run_version(
+        &mut shop,
+        "2027-01",
+        CREDIT_2027,
+        json!({"id": customer, "input": {"creditAmount": usd("25.00"), "note": "VIP retention credit"}}),
+    );
+    assert_eq!(
+        credited["data"]["storeCreditAccountCredit"]["userErrors"],
+        json!([]),
+        "{credited}"
+    );
+    assert_eq!(
+        credited["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{credited}"
+    );
+    assert_eq!(
+        credited["data"]["storeCreditAccountCredit"]["storeCreditAccountTransaction"]["note"],
+        json!("VIP retention credit")
+    );
+    let account = credited["data"]["storeCreditAccountCredit"]["storeCreditAccountTransaction"]
+        ["account"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 2. Credit without a note returns `note: null` without defaulting.
+    let credit_no_note = run_version(
+        &mut shop,
+        "2027-01",
+        CREDIT_2027,
+        json!({"id": account, "input": {"creditAmount": usd("10.00")}}),
+    );
+    assert_eq!(
+        credit_no_note["data"]["storeCreditAccountCredit"]["userErrors"],
+        json!([])
+    );
+    assert_eq!(
+        credit_no_note["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{credit_no_note}"
+    );
+    assert_eq!(
+        credit_no_note["data"]["storeCreditAccountCredit"]["storeCreditAccountTransaction"]["note"],
+        Value::Null
+    );
+
+    // 3. Debit with a note and debit without a note.
+    let debited = run_version(
+        &mut shop,
+        "2027-01",
+        DEBIT_2027,
+        json!({"id": account, "input": {"debitAmount": usd("5.00"), "note": "Manual correction"}}),
+    );
+    assert_eq!(
+        debited["data"]["storeCreditAccountDebit"]["userErrors"],
+        json!([])
+    );
+    assert_eq!(
+        debited["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{debited}"
+    );
+    assert_eq!(
+        debited["data"]["storeCreditAccountDebit"]["storeCreditAccountTransaction"]["note"],
+        json!("Manual correction")
+    );
+
+    let debit_no_note = run_version(
+        &mut shop,
+        "2027-01",
+        DEBIT_2027,
+        json!({"id": account, "input": {"debitAmount": usd("5.00")}}),
+    );
+    assert_eq!(
+        debit_no_note["data"]["storeCreditAccountDebit"]["storeCreditAccountTransaction"]["note"],
+        Value::Null
+    );
+    assert_eq!(
+        debit_no_note["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{debit_no_note}"
+    );
+
+    // 4. Read back all transactions via `storeCreditAccount` without defaulting `note`.
+    let read = run_version(
+        &mut shop,
+        "2027-01",
+        r#"query($id: ID!) {
+            storeCreditAccount(id: $id) {
+                transactions(first: 10) { nodes { note } }
+            }
+        }"#,
+        json!({"id": account}),
+    );
+    assert_eq!(
+        read["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{read}"
+    );
+    assert_eq!(
+        read["data"]["storeCreditAccount"]["transactions"]["nodes"],
+        json!([
+            {"note": "VIP retention credit"},
+            {"note": null},
+            {"note": "Manual correction"},
+            {"note": null},
+        ])
+    );
+
+    // 5. Boundary: 5000 chars succeeds, 5001 chars fails with `NOTE_TOO_LONG` for both credit & debit.
+    let max_note = "a".repeat(5000);
+    let ok_max = run_version(
+        &mut shop,
+        "2027-01",
+        CREDIT_2027,
+        json!({"id": account, "input": {"creditAmount": usd("1.00"), "note": max_note}}),
+    );
+    assert_eq!(
+        ok_max["data"]["storeCreditAccountCredit"]["userErrors"],
+        json!([])
+    );
+
+    let too_long = "a".repeat(5001);
+    let bad_credit = run_version(
+        &mut shop,
+        "2027-01",
+        CREDIT_2027,
+        json!({"id": account, "input": {"creditAmount": usd("1.00"), "note": too_long}}),
+    );
+    assert_eq!(
+        bad_credit["data"]["storeCreditAccountCredit"]["storeCreditAccountTransaction"],
+        Value::Null
+    );
+    assert_eq!(
+        bad_credit["data"]["storeCreditAccountCredit"]["userErrors"][0]["code"],
+        json!("NOTE_TOO_LONG")
+    );
+    assert_eq!(
+        bad_credit["data"]["storeCreditAccountCredit"]["userErrors"][0]["field"],
+        json!(["creditInput", "note"])
+    );
+
+    let bad_debit = run_version(
+        &mut shop,
+        "2027-01",
+        DEBIT_2027,
+        json!({"id": account, "input": {"debitAmount": usd("1.00"), "note": too_long}}),
+    );
+    assert_eq!(
+        bad_debit["data"]["storeCreditAccountDebit"]["storeCreditAccountTransaction"],
+        Value::Null
+    );
+    assert_eq!(
+        bad_debit["data"]["storeCreditAccountDebit"]["userErrors"][0]["code"],
+        json!("NOTE_TOO_LONG")
+    );
+    assert_eq!(
+        bad_debit["data"]["storeCreditAccountDebit"]["userErrors"][0]["field"],
+        json!(["debitInput", "note"])
+    );
+
+    // 6. Multibyte UTF-8 boundary: 5000 Unicode scalar values (10000 bytes) succeeds, 5001 fails.
+    let utf8_max = "é".repeat(5000);
+    assert_eq!(utf8_max.chars().count(), 5000);
+    assert_eq!(utf8_max.len(), 10_000);
+    let ok_utf8 = run_version(
+        &mut shop,
+        "2027-01",
+        CREDIT_2027,
+        json!({"id": account, "input": {"creditAmount": usd("1.00"), "note": utf8_max}}),
+    );
+    assert_eq!(
+        ok_utf8["data"]["storeCreditAccountCredit"]["userErrors"],
+        json!([]),
+        "{ok_utf8}"
+    );
+    assert_eq!(
+        ok_utf8["data"]["storeCreditAccountCredit"]["storeCreditAccountTransaction"]["note"],
+        json!(utf8_max)
+    );
+
+    let utf8_too_long = "é".repeat(5001);
+    let bad_utf8 = run_version(
+        &mut shop,
+        "2027-01",
+        CREDIT_2027,
+        json!({"id": account, "input": {"creditAmount": usd("1.00"), "note": utf8_too_long}}),
+    );
+    assert_eq!(
+        bad_utf8["data"]["storeCreditAccountCredit"]["storeCreditAccountTransaction"],
+        Value::Null
+    );
+    assert_eq!(
+        bad_utf8["data"]["storeCreditAccountCredit"]["userErrors"][0]["code"],
+        json!("NOTE_TOO_LONG")
+    );
+    assert_eq!(
+        bad_utf8["data"]["storeCreditAccountCredit"]["userErrors"][0]["field"],
+        json!(["creditInput", "note"])
+    );
+}

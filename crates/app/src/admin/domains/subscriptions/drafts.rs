@@ -253,6 +253,7 @@ pub fn base_record(customer: &str, currency: &str) -> Record {
         "discounts": [],
         "customAttributes": [],
         "note": null,
+        "lsfPaymentConfiguration": {"allowStoreCredit": false},
     }))
 }
 
@@ -877,6 +878,7 @@ fn draft_commit(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<V
     }
     let mut errors = Vec::new();
     model::check_committable(&draft, &["draftId"], &mut errors);
+    model::check_store_credit(state, &draft, &["draftId"], &mut errors);
     if let Some(error) = customer_check(state, &draft) {
         errors.push(error);
     }
@@ -985,6 +987,17 @@ fn atomic_create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<
     record.insert("lines".into(), Value::Array(all_lines));
     record.insert("discounts".into(), Value::Array(all_discounts));
     model::check_committable(&record, &["input"], &mut errors);
+    model::check_store_credit(
+        state,
+        &record,
+        &[
+            "input",
+            "contract",
+            "paymentConfiguration",
+            "allowStoreCredit",
+        ],
+        &mut errors,
+    );
     if !errors.is_empty() {
         return Ok(payload(json!({"contract": null}), &errors));
     }
@@ -1199,10 +1212,20 @@ pub fn edited_contract(state: &ShopState, record: &Record, contract: &str, index
         "discounts",
         "customAttributes",
         "note",
+        "lsfPaymentConfiguration",
     ] {
         edited.insert(
             field.into(),
             record.get(field).cloned().unwrap_or(Value::Null),
+        );
+    }
+    if edited
+        .get("lsfPaymentConfiguration")
+        .is_none_or(Value::is_null)
+    {
+        edited.insert(
+            "lsfPaymentConfiguration".into(),
+            json!({"allowStoreCredit": false}),
         );
     }
     let now = state.timestamp();
@@ -1289,6 +1312,7 @@ fn cycle_draft_commit(
     let state = mutation.state();
     let mut errors = Vec::new();
     model::check_committable(&draft, &["draftId"], &mut errors);
+    model::check_store_credit(state, &draft, &["draftId"], &mut errors);
     if let Some(error) = customer_check(state, &draft) {
         errors.push(error);
     }

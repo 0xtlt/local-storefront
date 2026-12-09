@@ -468,8 +468,48 @@ fn calculate(
     if let Some(note) = input.get("note") {
         record.insert("note".into(), note.clone());
     }
+    if let Some(config) = input.get("paymentConfiguration") {
+        if config.is_null() && path == ["contractUpdateInput"] {
+            errors.push(model::invalid_error(
+                &input_path(path, &["paymentConfiguration"]),
+                "Payment configuration cannot be null",
+            ));
+        } else if let Some(allow) = config.get("allowStoreCredit").and_then(Value::as_bool) {
+            record.insert(
+                "lsfPaymentConfiguration".into(),
+                json!({"allowStoreCredit": allow}),
+            );
+        }
+    }
+    if record
+        .get("lsfPaymentConfiguration")
+        .is_none_or(Value::is_null)
+    {
+        record.insert(
+            "lsfPaymentConfiguration".into(),
+            json!({"allowStoreCredit": false}),
+        );
+    }
     if !errors.is_empty() {
         return Err(errors);
+    }
+    if record
+        .get("lsfPaymentConfiguration")
+        .and_then(|config| config.get("allowStoreCredit"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        let blocked = lines(&record).iter().any(|line| {
+            line.get("sellingPlanId")
+                .and_then(Value::as_str)
+                .is_some_and(|plan_id| !model::selling_plan_allows_store_credit(state, plan_id))
+        });
+        if blocked {
+            diagnostics.push(diagnostic(
+                "INVALID",
+                &input_path(path, &["paymentConfiguration", "allowStoreCredit"]),
+            ));
+        }
     }
     if options.is_none() {
         let ships = model::requires_shipping(&record);

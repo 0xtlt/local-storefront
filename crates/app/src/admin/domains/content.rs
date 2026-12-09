@@ -725,6 +725,7 @@ fn seed_metaobjects(seed: &mut Seed) {
             ));
         }
 
+        let analytics_eligible = metaobjects::is_analytics_queryable_eligible(&field_definitions);
         let app = gid("App", seed.app_id);
         seed.insert(json!({
             "__typename": "MetaobjectDefinition",
@@ -738,6 +739,7 @@ fn seed_metaobjects(seed: &mut Seed) {
             "metaobjects": ids,
             "metaobjectsCount": entries.len(),
             "capabilities": {
+                "lsfAnalyticsQueryable": {"eligible": analytics_eligible, "enabled": false},
                 "publishable": {"enabled": publishable_enabled},
                 "translatable": {"enabled": translatable_enabled},
                 "renderable": renderable,
@@ -1510,8 +1512,13 @@ pub fn register(registry: &mut crate::admin::resolve::Registry) {
 /// A code of a user error as the error type's code enum has it: itself when the enum has it,
 /// else `INVALID` when the enum has that, else none (the checks of metafield inputs, shared by
 /// the mutations of several types, have codes some of their enums lack).
-pub fn fit_code(code: Option<&str>, code_enum: &str) -> Option<String> {
-    let values = &crate::admin::schema::admin().get(code_enum)?.enum_values;
+/// Fits an error code to `code_enum` in `schema`, falling back to `INVALID` when the enum has it.
+pub fn fit_code_in(
+    schema: &crate::admin::schema::Schema,
+    code: Option<&str>,
+    code_enum: &str,
+) -> Option<String> {
+    let values = &schema.get(code_enum)?.enum_values;
     let code = code?;
     if values.contains_key(code) {
         Some(code.to_string())
@@ -1520,6 +1527,10 @@ pub fn fit_code(code: Option<&str>, code_enum: &str) -> Option<String> {
             .contains_key("INVALID")
             .then(|| "INVALID".to_string())
     }
+}
+
+pub fn fit_code(code: Option<&str>, code_enum: &str) -> Option<String> {
+    fit_code_in(crate::admin::schema::admin(), code, code_enum)
 }
 
 #[cfg(test)]
