@@ -96,9 +96,12 @@ const NOT_SIMULATED: &[(&str, &str)] = &[
 /// Builds a `DraftOrderSellingPlanApplication` from a `sellingPlanId` on a variant line item,
 /// returning the application object and the initial cycle's computed price (when the plan has an
 /// `afterCycle == 0` pricing policy).
+#[allow(clippy::too_many_arguments)]
 fn selling_plan_application(
     state: &ShopState,
     plan_id: &str,
+    variant: &str,
+    product_id: Option<&str>,
     base: i64,
     currency: &str,
     path: &[&str],
@@ -111,6 +114,24 @@ fn selling_plan_application(
         ));
         return None;
     };
+    let group_applies = state.all("SellingPlanGroup").any(|group| {
+        gids(group.get("sellingPlans"))
+            .iter()
+            .any(|id| id == plan_id)
+            && (gids(group.get("productVariants"))
+                .iter()
+                .any(|id| id == variant)
+                || product_id.is_some_and(|product| {
+                    gids(group.get("products")).iter().any(|id| id == product)
+                }))
+    });
+    if !group_applies {
+        errors.push(UserError::new(
+            &[path, &["sellingPlanId"]].concat(),
+            "Selling plan does not apply to this product variant",
+        ));
+        return None;
+    }
     let billing = plan_record.get("billingPolicy").and_then(Value::as_object);
     let is_recurring = billing
         .and_then(|policy| policy.get("__typename"))
@@ -225,25 +246,47 @@ fn line_value(
                 ));
                 return None;
             };
-            let product = text(variant_record, "product").and_then(|product| state.get(product));
+            let product_id = text(variant_record, "product");
+            let product = product_id.and_then(|product| state.get(product));
             let item = text(variant_record, "inventoryItem").and_then(|item| state.get(item));
             let variant_title =
                 text(variant_record, "title").filter(|title| *title != "Default Title");
             let title = product
                 .and_then(|product| text(product, "title"))
                 .unwrap_or_default();
-            let base_price = price_input.unwrap_or_else(|| field_cents(variant_record, "price"));
+            let catalog_price = field_cents(variant_record, "price");
             if let Some(plan_id) = get("sellingPlanId") {
-                let (application, initial_price) =
-                    selling_plan_application(state, plan_id, base_price, currency, path, errors)?;
-                unit = if price_input.is_some() {
-                    base_price
-                } else {
-                    initial_price.unwrap_or(base_price)
-                };
+                let has_price_override = input
+                    .get("priceOverride")
+                    .is_some_and(|price| !price.is_null());
+                let has_generate_price_override =
+                    input.get("generatePriceOverride").and_then(Value::as_bool) == Some(true);
+                if has_price_override || has_generate_price_override {
+                    let field = if has_price_override {
+                        "priceOverride"
+                    } else {
+                        "generatePriceOverride"
+                    };
+                    errors.push(UserError::new(
+                        &[path, &[field]].concat(),
+                        "Line items that have a selling plan can't use priceOverride or generatePriceOverride.",
+                    ));
+                    return None;
+                }
+                let (application, initial_price) = selling_plan_application(
+                    state,
+                    plan_id,
+                    variant,
+                    product_id,
+                    catalog_price,
+                    currency,
+                    path,
+                    errors,
+                )?;
+                unit = initial_price.unwrap_or(catalog_price);
                 selling_plan_app = application;
             } else {
-                unit = base_price;
+                unit = price_input.unwrap_or(catalog_price);
                 selling_plan_app = Value::Null;
             }
             line.extend(value::object(json!({
@@ -738,6 +781,28 @@ fn read_input(
         })
     {
         fields.insert("email".into(), email.clone());
+    }
+    let is_b2b = |entity: Option<&Value>| {
+        entity
+            .and_then(Value::as_object)
+            .and_then(|entity| entity.get("__typename"))
+            .and_then(Value::as_str)
+            == Some("PurchasingCompany")
+    };
+    let effective_b2b = !company.is_empty()
+        || fields.get("purchasingEntity").map_or_else(
+            || is_b2b(base.and_then(|record| record.get("purchasingEntity"))),
+            |entity| is_b2b(Some(entity)),
+        );
+    let has_selling_plan = lines.iter().any(|line| {
+        line.get("lsfSellingPlanApplication")
+            .is_some_and(|app| !app.is_null())
+    });
+    if effective_b2b && has_selling_plan {
+        errors.push(UserError::new(
+            &["purchasingEntity"],
+            "Selling plans aren't supported on B2B draft orders.",
+        ));
     }
     Some(Draft { lines, fields })
 }

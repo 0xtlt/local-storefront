@@ -65,7 +65,9 @@ const ROLLOUT_CHANGE_TYPES: [&str; 6] = [
 ];
 
 /// `RolloutChange.applyResult`: `null` before first apply (without defaulting), and the normalized
-/// `RolloutChangeApplyResult` (`status`, `completedAt`, `errorCode`) after apply.
+/// `RolloutChangeApplyResult` (`status`, `completedAt`, `errorCode`) from `lsfApplyResult` after
+/// apply. Does not silently invent `status` when absent so missing non-null fields are reported as
+/// defaulted.
 fn rollout_change_apply_result(
     r: &ShopResolver<'_>,
     ctx: &FieldContext<'_>,
@@ -73,38 +75,29 @@ fn rollout_change_apply_result(
 ) -> Result<Output<Obj>, FieldError> {
     let Some(result) = r
         .map_of(object)
-        .and_then(|record| {
-            record
-                .get("lsfApplyResult")
-                .or_else(|| record.get("applyResult"))
-        })
+        .and_then(|record| record.get("lsfApplyResult"))
         .and_then(Value::as_object)
     else {
         return Ok(Output::Null);
     };
-    let status = result
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("SUCCESS");
-    let completed_at = if status == "IN_PROGRESS" {
+    let status = result.get("status").and_then(Value::as_str);
+    let completed_at = if status == Some("IN_PROGRESS") {
         Value::Null
     } else {
         result.get("completedAt").cloned().unwrap_or(Value::Null)
     };
-    let error_code = if status == "FAILURE" {
+    let error_code = if status == Some("FAILURE") {
         result.get("errorCode").cloned().unwrap_or(Value::Null)
     } else {
         Value::Null
     };
-    r.convert(
-        ctx,
-        &json!({
-            "status": status,
-            "completedAt": completed_at,
-            "errorCode": error_code,
-        }),
-        true,
-    )
+    let mut normalized = serde_json::Map::new();
+    if let Some(status) = status {
+        normalized.insert("status".into(), json!(status));
+    }
+    normalized.insert("completedAt".into(), completed_at);
+    normalized.insert("errorCode".into(), error_code);
+    r.convert(ctx, &Value::Object(normalized), true)
 }
 
 /// What an `AccessScope` says of itself: "Read products", "Modify customers", lsf's wording.

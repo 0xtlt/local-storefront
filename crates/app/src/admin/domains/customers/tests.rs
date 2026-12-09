@@ -1692,10 +1692,10 @@ fn identity_provider_subject_delete_unlinks_subject_and_handles_not_found_in_202
     );
     assert_eq!(
         again["data"]["identityProviderSubjectDelete"]["userErrors"][0]["field"],
-        json!(["id"])
+        Value::Null
     );
 
-    // 3. Deleting `sub2` using the wrong customer returns `NOT_FOUND` and leaves `sub2` intact.
+    // 3. Deleting `sub2` using the wrong customer returns `NOT_FOUND` (`field: null`) and leaves `sub2` intact.
     let wrong_customer = run_version(
         &mut shop,
         "2027-01",
@@ -1706,9 +1706,13 @@ fn identity_provider_subject_delete_unlinks_subject_and_handles_not_found_in_202
         wrong_customer["data"]["identityProviderSubjectDelete"]["userErrors"][0]["code"],
         json!("NOT_FOUND")
     );
+    assert_eq!(
+        wrong_customer["data"]["identityProviderSubjectDelete"]["userErrors"][0]["field"],
+        Value::Null
+    );
     assert!(shop.get(&sub2).is_some());
 
-    // 4. Deleting for a nonexistent customer returns `NOT_FOUND` on `customerId`.
+    // 4. Deleting for a nonexistent customer returns `NOT_FOUND` (`field: null`).
     let bad_customer = run_version(
         &mut shop,
         "2027-01",
@@ -1721,6 +1725,6 @@ fn identity_provider_subject_delete_unlinks_subject_and_handles_not_found_in_202
     );
     assert_eq!(
         bad_customer["data"]["identityProviderSubjectDelete"]["userErrors"][0]["field"],
-        json!(["customerId"])
+        Value::Null
     );
 }

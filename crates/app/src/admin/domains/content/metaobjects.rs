@@ -55,6 +55,11 @@ pub fn register(registry: &mut Registry) {
         .field("Metaobject", "thumbnailField", |_, _, _| Ok(Output::Null))
         .field("Metaobject", "referencedBy", referenced_by)
         .field(
+            "MetaobjectDefinition",
+            "capabilities",
+            definition_capabilities,
+        )
+        .field(
             "MetaobjectCapabilities",
             "analyticsQueryable",
             analytics_queryable_field,
@@ -467,17 +472,28 @@ fn field_definition(
     }))
 }
 
-/// Whether a field definition type is compatible with Shopify Analytics (`analyticsQueryable`).
-///
-/// Complex/unindexed types (`json`, `rich_text_field`, `file_reference`, `link`,
-/// `mixed_reference`) and `list.*` types are not eligible; scalar and single-reference types are.
+/// Whether a field definition type is compatible with Shopify Analytics (`analyticsQueryable`),
+/// per Shopify's published allowlist in *Use metaobject capabilities*.
 fn is_analytics_compatible_type(kind: &str) -> bool {
-    !kind.is_empty()
-        && !kind.starts_with("list.")
-        && !matches!(
-            kind,
-            "json" | "rich_text_field" | "file_reference" | "link" | "mixed_reference"
-        )
+    matches!(
+        kind,
+        "single_line_text_field"
+            | "multi_line_text_field"
+            | "number_integer"
+            | "number_decimal"
+            | "date"
+            | "date_time"
+            | "url"
+            | "boolean"
+            | "color"
+            | "id"
+            | "product_reference"
+            | "rating"
+            | "list.single_line_text_field"
+            | "list.multi_line_text_field"
+            | "list.number_integer"
+            | "list.number_decimal"
+    )
 }
 
 /// Whether a metaobject definition is eligible for `analyticsQueryable`: it must contain at least
@@ -489,6 +505,38 @@ pub fn is_analytics_queryable_eligible(fields: &[Value]) -> bool {
             .and_then(Value::as_str)
             .is_some_and(is_analytics_compatible_type)
     })
+}
+
+/// `MetaobjectDefinition.capabilities`: injects a dynamically computed `lsfAnalyticsQueryable`
+/// when a pre-existing definition does not store one yet.
+fn definition_capabilities(
+    r: &ShopResolver<'_>,
+    ctx: &FieldContext<'_>,
+    object: &Obj,
+) -> Result<Output<Obj>, FieldError> {
+    let Some(record) = r.map_of(object) else {
+        return r.generic(ctx, object);
+    };
+    let mut caps = record
+        .get("capabilities")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let has_stored = caps
+        .get("lsfAnalyticsQueryable")
+        .or_else(|| caps.get("analyticsQueryable"))
+        .is_some_and(|value| !value.is_null());
+    if !has_stored {
+        let eligible = record
+            .get("fieldDefinitions")
+            .and_then(Value::as_array)
+            .is_some_and(|fields| is_analytics_queryable_eligible(fields));
+        caps.insert(
+            "lsfAnalyticsQueryable".into(),
+            json!({"eligible": eligible, "enabled": false}),
+        );
+    }
+    r.convert(ctx, &Value::Object(caps), true)
 }
 
 /// `MetaobjectCapabilities.analyticsQueryable`: reads `lsfAnalyticsQueryable` without defaulting.
@@ -1813,4 +1861,76 @@ fn bulk_delete(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Va
     }
     let job = crate::admin::resolve::done_job(state, "metaobject_bulk_delete");
     Ok(answer(json!({ "job": job }), &[]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analytics_queryable_allowlist_matches_shopify_types() {
+        let eligible = [
+            "single_line_text_field",
+            "multi_line_text_field",
+            "number_integer",
+            "number_decimal",
+            "date",
+            "date_time",
+            "url",
+            "boolean",
+            "color",
+            "id",
+            "product_reference",
+            "rating",
+            "list.single_line_text_field",
+            "list.multi_line_text_field",
+            "list.number_integer",
+            "list.number_decimal",
+        ];
+        for kind in eligible {
+            assert!(
+                is_analytics_compatible_type(kind),
+                "{kind} should be analyticsQueryable-eligible"
+            );
+            assert!(is_analytics_queryable_eligible(&[
+                json!({"type": {"name": kind}})
+            ]));
+        }
+
+        let ineligible = [
+            "",
+            "money",
+            "weight",
+            "dimension",
+            "volume",
+            "json",
+            "rich_text_field",
+            "file_reference",
+            "link",
+            "mixed_reference",
+            "metaobject_reference",
+            "variant_reference",
+            "collection_reference",
+            "page_reference",
+            "list.color",
+            "list.date",
+            "list.date_time",
+            "list.url",
+            "list.rating",
+            "list.product_reference",
+            "list.metaobject_reference",
+            "list.variant_reference",
+            "list.weight",
+            "list.dimension",
+        ];
+        for kind in ineligible {
+            assert!(
+                !is_analytics_compatible_type(kind),
+                "{kind} should not be analyticsQueryable-eligible"
+            );
+            assert!(!is_analytics_queryable_eligible(&[
+                json!({"type": {"name": kind}})
+            ]));
+        }
+    }
 }

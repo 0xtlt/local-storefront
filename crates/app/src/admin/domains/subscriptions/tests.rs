@@ -2726,8 +2726,6 @@ fn allow_store_credit_persists_across_selling_plans_and_contracts_in_2027_01() {
 
     let mut shop = shop();
     let method = card(&mut shop, "4242424242424242");
-    let variant = variant(&shop);
-    let customer = customer(&shop);
 
     // 1. Create a selling plan group with two recurring plans: one with `allowStoreCredit: true`,
     // one with `allowStoreCredit` omitted (defaults to `false`).
@@ -3026,6 +3024,175 @@ fn allow_store_credit_persists_across_selling_plans_and_contracts_in_2027_01() {
         "{null_upd}"
     );
 
-    // Silence unused helper warnings in test scope.
-    let _ = (variant, customer);
+    // 6. Calculation API returns a `SubscriptionContractCalculationFailure` when a line's selling
+    //    plan does not allow store credit.
+    let mut calc_blocked = calculation_input(&shop);
+    calc_blocked["paymentConfiguration"] = json!({"allowStoreCredit": true});
+    calc_blocked["lines"][0]["productVariantLine"]["originSellingPlanId"] = json!(disallow_plan);
+    let calc_blocked_ans = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($input: SubscriptionContractCalculationContractCreateInput!) {
+            subscriptionContractCreateCalculate(contractCreateInput: $input) {
+                subscriptionContractCalculation {
+                    ... on SubscriptionContractCalculationPending { id }
+                }
+                userErrors { field message code }
+            }
+        }"#,
+        json!({"input": calc_blocked}),
+    );
+    assert_eq!(
+        calc_blocked_ans["data"]["subscriptionContractCreateCalculate"]["userErrors"],
+        json!([]),
+        "{calc_blocked_ans}"
+    );
+    let blocked_calc_id = calc_blocked_ans["data"]["subscriptionContractCreateCalculate"]
+        ["subscriptionContractCalculation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let failed_poll = run_version(
+        &mut shop,
+        "2027-01",
+        r#"query($id: ID!) {
+            subscriptionContractCalculation(id: $id) {
+                __typename
+                ... on SubscriptionContractCalculationFailure {
+                    errors { code field message }
+                }
+            }
+        }"#,
+        json!({"id": blocked_calc_id}),
+    );
+    assert_eq!(
+        failed_poll["data"]["subscriptionContractCalculation"]["__typename"],
+        json!("SubscriptionContractCalculationFailure"),
+        "{failed_poll}"
+    );
+    assert_eq!(
+        failed_poll["data"]["subscriptionContractCalculation"]["errors"][0]["code"],
+        json!("INVALID"),
+        "{failed_poll}"
+    );
+
+    // 7. `subscriptionDraftCommit` refuses committing `allowStoreCredit: true` on `draftId` when
+    //    a line uses a selling plan that does not allow store credit.
+    let mut disallow_contract_input = atomic_input(&shop, Some(&method));
+    disallow_contract_input["lines"][0]["line"]["sellingPlanId"] = json!(disallow_plan);
+    let disallow_created = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($input: SubscriptionContractAtomicCreateInput!) {
+            subscriptionContractAtomicCreate(input: $input) {
+                contract { id paymentConfiguration { allowStoreCredit } }
+                userErrors { field message code }
+            }
+        }"#,
+        json!({"input": disallow_contract_input}),
+    );
+    assert_eq!(
+        disallow_created["data"]["subscriptionContractAtomicCreate"]["userErrors"],
+        json!([]),
+        "{disallow_created}"
+    );
+    let disallow_contract_id =
+        disallow_created["data"]["subscriptionContractAtomicCreate"]["contract"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let blocked_draft = draft_of_contract(&mut shop, &disallow_contract_id);
+    let enable_on_draft = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($draftId: ID!) {
+            subscriptionDraftUpdate(draftId: $draftId, input: { paymentConfiguration: { allowStoreCredit: true } }) {
+                draft { id }
+                userErrors { field message code }
+            }
+        }"#,
+        json!({"draftId": blocked_draft}),
+    );
+    assert_eq!(
+        enable_on_draft["data"]["subscriptionDraftUpdate"]["userErrors"],
+        json!([]),
+        "{enable_on_draft}"
+    );
+    let refused_commit = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($draftId: ID!) {
+            subscriptionDraftCommit(draftId: $draftId) {
+                contract { id }
+                userErrors { field message code }
+            }
+        }"#,
+        json!({"draftId": blocked_draft}),
+    );
+    assert_eq!(
+        refused_commit["data"]["subscriptionDraftCommit"]["contract"],
+        Value::Null,
+        "{refused_commit}"
+    );
+    assert_eq!(
+        refused_commit["data"]["subscriptionDraftCommit"]["userErrors"][0]["code"],
+        json!("INVALID"),
+        "{refused_commit}"
+    );
+    assert_eq!(
+        refused_commit["data"]["subscriptionDraftCommit"]["userErrors"][0]["field"],
+        json!(["draftId"]),
+        "{refused_commit}"
+    );
+
+    // 8. `SubscriptionBillingCycleEditedContract.paymentConfiguration` exposes `allowStoreCredit`
+    //    without defaulting.
+    let cycle_edit = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($input: SubscriptionBillingCycleInput!) {
+            subscriptionBillingCycleContractEdit(billingCycleInput: $input) {
+                draft { id }
+                userErrors { field message code }
+            }
+        }"#,
+        json!({"input": {"contractId": contract_id, "selector": {"index": 1}}}),
+    );
+    assert_eq!(
+        cycle_edit["data"]["subscriptionBillingCycleContractEdit"]["userErrors"],
+        json!([]),
+        "{cycle_edit}"
+    );
+    let cycle_draft = cycle_edit["data"]["subscriptionBillingCycleContractEdit"]["draft"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let cycle_committed = run_version(
+        &mut shop,
+        "2027-01",
+        r#"mutation($draftId: ID!) {
+            subscriptionBillingCycleContractDraftCommit(draftId: $draftId) {
+                contract {
+                    paymentConfiguration { allowStoreCredit }
+                }
+                userErrors { field message code }
+            }
+        }"#,
+        json!({"draftId": cycle_draft}),
+    );
+    assert_eq!(
+        cycle_committed["data"]["subscriptionBillingCycleContractDraftCommit"]["userErrors"],
+        json!([]),
+        "{cycle_committed}"
+    );
+    assert_eq!(
+        cycle_committed["extensions"]["lsf"]["defaultedFields"],
+        Value::Null,
+        "{cycle_committed}"
+    );
+    assert_eq!(
+        cycle_committed["data"]["subscriptionBillingCycleContractDraftCommit"]["contract"]["paymentConfiguration"]
+            ["allowStoreCredit"],
+        json!(true)
+    );
 }

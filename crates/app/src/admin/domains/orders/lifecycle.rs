@@ -827,42 +827,73 @@ fn delete_order(state: &mut ShopState, order: &str) {
     }
 }
 
-/// The product variant that owns an `id`-type metafield matching `UniqueMetafieldValueInput`
-/// (`{namespace, key, value}`; the namespace defaults to the app's).
-fn variant_by_custom_id(state: &ShopState, custom: &Value) -> Option<String> {
-    let namespace = crate::admin::domains::content::admin_namespace(
-        state.app_id(),
-        custom
-            .get("namespace")
-            .and_then(Value::as_str)
-            .unwrap_or("$app"),
-    );
-    let key = custom.get("key").and_then(Value::as_str)?;
-    let wanted = custom.get("value").and_then(Value::as_str)?;
-    state.keys("ProductVariant").find_map(|variant| {
-        let record = state.get(variant)?;
-        gids(record.get("metafields"))
-            .iter()
-            .filter_map(|metafield| state.get(metafield))
-            .any(|metafield| {
-                text(metafield, "type") == Some("id")
-                    && text(metafield, "namespace") == Some(namespace.as_str())
-                    && text(metafield, "key") == Some(key)
-                    && text(metafield, "value") == Some(wanted)
-            })
-            .then(|| variant.to_string())
-    })
+/// Outcome of resolving a `ProductVariantIdentifierInput` (`id` or `customId`).
+enum VariantIdentifierError {
+    MissingIdentifier,
+    MissingDefinition,
+    NotFound(&'static str),
 }
 
 /// Resolves a `ProductVariantIdentifierInput` (`id` or `customId`) to its `ProductVariant` GID.
-fn variant_by_identifier(state: &ShopState, identifier: &Value) -> Option<String> {
+///
+/// For `customId`, verifies that an `id`-type `MetafieldDefinition` exists on `PRODUCTVARIANT`
+/// for `(namespace, key)` (defaulting namespace to `$app`), returning
+/// [`VariantIdentifierError::MissingDefinition`] if absent, and
+/// [`VariantIdentifierError::NotFound`] if the definition exists but no variant has that value.
+fn resolve_variant_identifier(
+    state: &ShopState,
+    identifier: &Value,
+) -> Result<String, VariantIdentifierError> {
     if let Some(id) = identifier.get("id").and_then(Value::as_str) {
-        return (state.type_of(id) == Some("ProductVariant")).then(|| id.to_string());
+        return (state.type_of(id) == Some("ProductVariant"))
+            .then(|| id.to_string())
+            .ok_or(VariantIdentifierError::NotFound("id"));
     }
     if let Some(custom) = identifier.get("customId").filter(|v| !v.is_null()) {
-        return variant_by_custom_id(state, custom);
+        let namespace = crate::admin::domains::content::admin_namespace(
+            state.app_id(),
+            custom
+                .get("namespace")
+                .and_then(Value::as_str)
+                .unwrap_or("$app"),
+        );
+        let Some(key) = custom.get("key").and_then(Value::as_str) else {
+            return Err(VariantIdentifierError::MissingDefinition);
+        };
+        let has_id_definition = crate::admin::domains::content::metafields::find_definition(
+            state,
+            "PRODUCTVARIANT",
+            &namespace,
+            key,
+        )
+        .and_then(|id| state.get(&id))
+        .and_then(|definition| definition.get("type").and_then(|kind| kind.get("name")))
+        .and_then(Value::as_str)
+            == Some("id");
+        if !has_id_definition {
+            return Err(VariantIdentifierError::MissingDefinition);
+        }
+        let Some(wanted) = custom.get("value").and_then(Value::as_str) else {
+            return Err(VariantIdentifierError::NotFound("customId"));
+        };
+        return state
+            .keys("ProductVariant")
+            .find_map(|variant| {
+                let record = state.get(variant)?;
+                gids(record.get("metafields"))
+                    .iter()
+                    .filter_map(|metafield| state.get(metafield))
+                    .any(|metafield| {
+                        text(metafield, "type") == Some("id")
+                            && text(metafield, "namespace") == Some(namespace.as_str())
+                            && text(metafield, "key") == Some(key)
+                            && text(metafield, "value") == Some(wanted)
+                    })
+                    .then(|| variant.to_string())
+            })
+            .ok_or(VariantIdentifierError::NotFound("customId"));
     }
-    None
+    Err(VariantIdentifierError::MissingIdentifier)
 }
 
 /// `orderCreate`: an order imported by the app, made the way the seed makes the orders of the
@@ -958,7 +989,9 @@ fn order_create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<V
                         .or_else(|| {
                             item.get("variantIdentifier")
                                 .filter(|v| !v.is_null())
-                                .and_then(|identifier| variant_by_identifier(state, identifier))
+                                .and_then(|identifier| {
+                                    resolve_variant_identifier(state, identifier).ok()
+                                })
                         })?;
                     Some((variant, item.get("quantity")?.as_i64()?))
                 })
@@ -1038,42 +1071,38 @@ fn order_create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<V
                 );
                 continue;
             }
-            if let Some(id) = identifier.get("id").and_then(Value::as_str) {
-                if state.type_of(id) == Some("ProductVariant") {
-                    Some(id.to_string())
-                } else {
+            match resolve_variant_identifier(state, identifier) {
+                Ok(id) => Some(id),
+                Err(VariantIdentifierError::MissingDefinition) => {
                     errors.push(
                         UserError::new(
-                            &[&path[..], &["variantIdentifier", "id"]].concat(),
+                            &[&path[..], &["variantIdentifier", "customId"]].concat(),
+                            "Custom ID requires an id-type metafield definition for product variants",
+                        )
+                        .code("INVALID"),
+                    );
+                    continue;
+                }
+                Err(VariantIdentifierError::NotFound(field)) => {
+                    errors.push(
+                        UserError::new(
+                            &[&path[..], &["variantIdentifier", field]].concat(),
                             "Variant could not be resolved from the provided variant identifier",
                         )
                         .code("VARIANT_IDENTIFIER_NOT_FOUND"),
                     );
                     continue;
                 }
-            } else if let Some(custom) = identifier.get("customId").filter(|v| !v.is_null()) {
-                match variant_by_custom_id(state, custom) {
-                    Some(id) => Some(id),
-                    None => {
-                        errors.push(
-                            UserError::new(
-                                &[&path[..], &["variantIdentifier", "customId"]].concat(),
-                                "Variant could not be resolved from the provided variant identifier",
-                            )
-                            .code("VARIANT_IDENTIFIER_NOT_FOUND"),
-                        );
-                        continue;
-                    }
+                Err(VariantIdentifierError::MissingIdentifier) => {
+                    errors.push(
+                        UserError::new(
+                            &[&path[..], &["variantIdentifier"]].concat(),
+                            "Variant identifier must specify id or customId",
+                        )
+                        .code("INVALID"),
+                    );
+                    continue;
                 }
-            } else {
-                errors.push(
-                    UserError::new(
-                        &[&path[..], &["variantIdentifier"]].concat(),
-                        "Variant identifier must specify id or customId",
-                    )
-                    .code("INVALID"),
-                );
-                continue;
             }
         } else if let Some(variant) = get("variantId") {
             if state.type_of(variant) == Some("ProductVariant") {

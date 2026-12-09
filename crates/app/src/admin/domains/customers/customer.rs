@@ -754,16 +754,16 @@ fn identity_provider_subject_delete(
     mutation: &mut Mutation<'_>,
     ctx: &FieldContext<'_>,
 ) -> Result<Value, FieldError> {
-    let failed = |field: &[&str], message: &str| {
+    let failed = |message: &str| {
         Ok(payload(
             json!({"customer": null, "deletedIdentityProviderSubjectId": null}),
-            &[coded(field, message, "NOT_FOUND")],
+            &[coded(&[], message, "NOT_FOUND")],
         ))
     };
     let customer_id = ctx.arg_str("customerId").unwrap_or_default().to_string();
     let subject_id = ctx.arg_str("id").unwrap_or_default().to_string();
     let Some(customer) = mutation.state().get_of(&customer_id, "Customer") else {
-        return failed(&["customerId"], "Customer not found");
+        return failed("Customer not found");
     };
     let matches_subject = |entry: &Value| {
         entry.as_str() == Some(subject_id.as_str())
@@ -774,7 +774,7 @@ fn identity_provider_subject_delete(
         .and_then(Value::as_array);
     let found = subjects.is_some_and(|items| items.iter().any(matches_subject));
     if !found {
-        return failed(&["id"], "Identity provider subject not found");
+        return failed("Identity provider subject not found");
     }
     let state = mutation.state_mut();
     if let Some(record) = state.get_mut(&customer_id)

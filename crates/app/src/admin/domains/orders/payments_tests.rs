@@ -1869,4 +1869,44 @@ fn store_credit_notes_persist_without_defaulting_and_reject_note_too_long_in_202
         bad_debit["data"]["storeCreditAccountDebit"]["userErrors"][0]["field"],
         json!(["debitInput", "note"])
     );
+
+    // 6. Multibyte UTF-8 boundary: 5000 Unicode scalar values (10000 bytes) succeeds, 5001 fails.
+    let utf8_max = "é".repeat(5000);
+    assert_eq!(utf8_max.chars().count(), 5000);
+    assert_eq!(utf8_max.len(), 10_000);
+    let ok_utf8 = run_version(
+        &mut shop,
+        "2027-01",
+        CREDIT_2027,
+        json!({"id": account, "input": {"creditAmount": usd("1.00"), "note": utf8_max}}),
+    );
+    assert_eq!(
+        ok_utf8["data"]["storeCreditAccountCredit"]["userErrors"],
+        json!([]),
+        "{ok_utf8}"
+    );
+    assert_eq!(
+        ok_utf8["data"]["storeCreditAccountCredit"]["storeCreditAccountTransaction"]["note"],
+        json!(utf8_max)
+    );
+
+    let utf8_too_long = "é".repeat(5001);
+    let bad_utf8 = run_version(
+        &mut shop,
+        "2027-01",
+        CREDIT_2027,
+        json!({"id": account, "input": {"creditAmount": usd("1.00"), "note": utf8_too_long}}),
+    );
+    assert_eq!(
+        bad_utf8["data"]["storeCreditAccountCredit"]["storeCreditAccountTransaction"],
+        Value::Null
+    );
+    assert_eq!(
+        bad_utf8["data"]["storeCreditAccountCredit"]["userErrors"][0]["code"],
+        json!("NOTE_TOO_LONG")
+    );
+    assert_eq!(
+        bad_utf8["data"]["storeCreditAccountCredit"]["userErrors"][0]["field"],
+        json!(["creditInput", "note"])
+    );
 }

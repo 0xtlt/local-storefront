@@ -681,12 +681,12 @@ fn rollout_change_apply_result_is_null_before_apply_and_populated_after_in_2027_
                 {
                     "__typename": "RolloutThemePublishChange",
                     "id": theme_change_id,
-                    "applyResult": {"status": "SUCCESS", "completedAt": completed_at},
+                    "lsfApplyResult": {"status": "SUCCESS", "completedAt": completed_at},
                 },
                 {
                     "__typename": "RolloutDiscountActivateChange",
                     "id": discount_change_id,
-                    "applyResult": {
+                    "lsfApplyResult": {
                         "status": "FAILURE",
                         "completedAt": completed_at,
                         "errorCode": "RESOURCE_NOT_FOUND",
@@ -695,7 +695,7 @@ fn rollout_change_apply_result_is_null_before_apply_and_populated_after_in_2027_
                 {
                     "__typename": "RolloutCatalogActivateChange",
                     "id": catalog_change_id,
-                    "applyResult": {
+                    "lsfApplyResult": {
                         "status": "IN_PROGRESS",
                         "completedAt": completed_at,
                         "errorCode": "INTERNAL_ERROR",
@@ -724,5 +724,29 @@ fn rollout_change_apply_result_is_null_before_apply_and_populated_after_in_2027_
     assert_eq!(
         nodes[2]["applyResult"],
         json!({"status": "IN_PROGRESS", "completedAt": null, "errorCode": null})
+    );
+
+    // 3. A stored `lsfApplyResult` object missing `status` reports `RolloutChangeApplyResult.status`
+    //    as defaulted instead of silently fabricating `"SUCCESS"`.
+    shop.get_mut(rollout_id).unwrap().insert(
+        "treatments".into(),
+        json!([{
+            "__typename": "RolloutTreatment",
+            "id": "gid://shopify/RolloutTreatment/1",
+            "split": 100,
+            "changes": [{
+                "__typename": "RolloutThemePublishChange",
+                "id": theme_change_id,
+                "lsfApplyResult": {},
+            }],
+        }]),
+    );
+    let missing_status = run_version(&mut shop, "2027-01", QUERY, json!({"id": rollout_id}));
+    assert!(missing_status.get("errors").is_none(), "{missing_status}");
+    assert!(
+        missing_status["extensions"]["lsf"]["defaultedFields"]
+            .as_array()
+            .is_some_and(|fields| fields.contains(&json!("RolloutChangeApplyResult.status"))),
+        "{missing_status}"
     );
 }
