@@ -510,3 +510,12 @@ test('a page lsf has no page for does not mark the app', async () => {
   const page = await adminPage({ frame: false, path: '/admin/products/12', config: adminConfig({ frame: undefined }) });
   assert.equal(page.query('.lsf-nav-app').hasAttribute('aria-current'), false);
 });
+
+test('records appEvent notifications sent by App Bridge', async () => {
+  const page = await connected();
+  page.bridge({ type: 'appEvent', eventHandle: 'campaign_published', attributes: { channel: 'email', count: 3 } });
+  await settle();
+  assert.deepEqual(plain(page.admin.state.appEvents), [
+    { eventHandle: 'campaign_published', attributes: { channel: 'email', count: 3 } },
+  ]);
+});

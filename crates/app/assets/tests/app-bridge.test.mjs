@@ -31,7 +31,7 @@ test('defines the shopify global first, so that Shopify\'s script finds it and d
   assert.equal(shopify.origin, ADMIN);
   assert.deepEqual(plain(shopify.environment), { mobile: false, embedded: true, pos: false, intent: false });
   for (const name of ['config', 'origin', 'ready', 'setSignals', 'environment', 'loading', 'idToken', 'user', 'toast', 'resourcePicker',
-    'scanner', 'modal', 'saveBar', 'pos', 'intents', 'webVitals', 'support', 'reviews', 'scopes', 'picker', 'app', 'shopifyQL', 'sidekick', 'tools']) {
+    'scanner', 'modal', 'saveBar', 'pos', 'intents', 'webVitals', 'support', 'reviews', 'scopes', 'picker', 'appEvents', 'app', 'shopifyQL', 'sidekick', 'tools']) {
     assert.ok(name in shopify, `shopify.${name}`);
   }
   // The elements of App Bridge are defined, and what it draws in the admin is hidden in the page.
@@ -841,4 +841,58 @@ test('Polaris from the CDN that did not load is replaced by lsf\'s copy, when ls
   await settle();
   assert.deepEqual([defined.requests.length, others.requests.length], [0, 0]);
   assert.deepEqual([...defined.copies(), ...others.copies()], []);
+});
+
+test('appEvents.emit waits for admin handshake, validates, rate-limits, and posts events without rejecting', async () => {
+  // Outside an admin frame: resolves unavailable and never rejects.
+  const standalone = appFrame({ framed: false });
+  assert.deepEqual(plain(await standalone.shopify.appEvents.emit('description_generated', { word_count: 120 })), {
+    success: false,
+    error: 'Emit is unavailable.',
+  });
+
+  // Inside an admin frame: waits for welcome before resolving and posting.
+  let now = 5000;
+  const frame = appFrame({ window: { Date: { now: () => now } } });
+  let resolved = null;
+  const first = frame.shopify.appEvents.emit('description_generated', { word_count: 120, placement: 'product_details' })
+    .then((result) => (resolved = plain(result)));
+  await settle();
+  assert.equal(resolved, null, 'waits until the admin answers hello');
+  assert.equal(frame.posts('appEvent').length, 0);
+
+  frame.welcome();
+  await first;
+  assert.deepEqual(resolved, { success: true });
+  assert.deepEqual(frame.posts('appEvent').map(({ eventHandle, attributes }) => ({ eventHandle, attributes })), [
+    { eventHandle: 'description_generated', attributes: { word_count: 120, placement: 'product_details' } },
+  ]);
+  assert.equal(frame.debugs.length, 1);
+  assert.equal(frame.debugs[0][0], 'lsf App Bridge: appEvent');
+  assert.equal(frame.debugs[0][1], 'description_generated');
+
+  // Validation errors resolve { success: false, error } and do not consume tokens.
+  const invalid = plain(await frame.shopify.appEvents.emit('bad event', { nested: { a: 1 } }));
+  assert.equal(invalid.success, false);
+  assert.match(invalid.error, /alphanumeric ASCII/);
+  assert.match(invalid.error, /string, finite number, or boolean/);
+  assert.equal(frame.posts('appEvent').length, 1);
+
+  // Remaining 19 events of the 20-event burst succeed; 21st is rate-limited.
+  for (let i = 1; i < 20; i++) {
+    assert.deepEqual(plain(await frame.shopify.appEvents.emit(`ev_${i}`)), { success: true });
+  }
+  assert.deepEqual(plain(await frame.shopify.appEvents.emit('ev_over')), {
+    success: false,
+    error: 'Exceeded emission rate limit.',
+  });
+  assert.equal(frame.posts('appEvent').length, 20);
+
+  // Refills at 2 events per second (1 token after 500ms).
+  now += 500;
+  assert.deepEqual(plain(await frame.shopify.appEvents.emit('ev_after_refill')), { success: true });
+  assert.deepEqual(plain(await frame.shopify.appEvents.emit('ev_over_again')), {
+    success: false,
+    error: 'Exceeded emission rate limit.',
+  });
 });

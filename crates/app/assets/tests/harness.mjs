@@ -246,7 +246,7 @@ export const declaration = (declared) =>
   declared.ownerType ? { ...declared, targetType: TARGET_TYPES[declared.ownerType] ?? null } : declared;
 
 /** The `init` message of the page for an extension on a target. */
-export function init({ handle, target, apiVersion = '2026-10', state = checkoutState(), ctx = {}, ext = {} }) {
+export function init({ handle, target, apiVersion = '2026-10', variant = 'standard', state = checkoutState(), ctx = {}, ext = {} }) {
   return {
     type: 'init',
     handle,
@@ -254,7 +254,7 @@ export function init({ handle, target, apiVersion = '2026-10', state = checkoutS
     script: `http://localhost/__lsf/extensions/${handle}/${handle}.js`,
     apiVersion,
     ctx,
-    variant: 'standard',
+    variant,
     ext: { settings: {}, capabilities: { api_access: true, block_progress: true }, translations: {}, ...ext },
     state,
   };

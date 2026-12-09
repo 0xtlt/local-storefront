@@ -75,6 +75,7 @@ export function startAdmin(env) {
     title: null,
     nav: { items: [], home: null },
     unsupported: new Set(),
+    appEvents: [],
     cdn: false,
     path: config.frame?.path ?? '/',
     toasts: new Map(),
@@ -133,6 +134,12 @@ export function startAdmin(env) {
     },
     failed: () => refreshWarnings(),
     unload: () => frameUnloaded(),
+    appEvent: ({ eventHandle, attributes }) => {
+      const record = { eventHandle, attributes: attributes ?? {} };
+      if (state.appEvents.length >= 200) state.appEvents.shift();
+      state.appEvents.push(record);
+      console.debug?.('lsf admin: appEvent', record.eventHandle, record.attributes);
+    },
     unsupported: ({ name }) => {
       state.unsupported.add(name);
       banner(

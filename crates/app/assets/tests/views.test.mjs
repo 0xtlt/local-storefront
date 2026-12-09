@@ -958,3 +958,20 @@ test('showing every target, the address autocomplete runs and the customer accou
   assert.match(text(panel), /runs as the buyer types the address/);
   assert.match(text(panel), /in the customer account/);
 });
+
+test('the overview of the Functions lists app events emitted by extensions', () => {
+  const actions = new Proxy({}, { get: () => () => {} });
+  const tree = renderPage({
+    state: checkoutState(),
+    ui: { functionsOpen: true, functionsView: 'overview', draft: { address: {} } },
+    slot: () => null,
+    actions,
+    location: 'http://localhost/',
+    appEvents: [{ handle: 'order-notice', target: 'purchase.checkout.block.render', eventHandle: 'offer_viewed', attributes: { offer_id: 'summer' } }],
+  });
+  const section = findAll(tree, (node) => node.props['data-test'] === 'app-events')[0];
+  assert.ok(section);
+  assert.match(text(section), /order-notice/);
+  assert.match(text(section), /offer_viewed/);
+  assert.match(text(section), /"offer_id":"summer"/);
+});

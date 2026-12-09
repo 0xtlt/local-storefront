@@ -103,17 +103,22 @@ export async function bundleSource(window, url) {
  * @param {Storage} [options.storage]
  * @param {() => void} [options.onError]  called when an extension reports an error the page has
  *   not seen yet (see `errors`)
+ * @param {(event: object, instance: object) => void} [options.onAppEvent]  called when an
+ *   extension emits an app event via `shopify.appEvents.emit()` (see `appEvents`)
  * @param {() => void} [options.onRendered]  called when a frame is done: its target rendered,
  *   threw, or did not answer in time (see `pending`)
  * @param {(request: object, instance: object) => boolean} [options.onRequest]  what the page does
  *   for a message of the customer account (`navigate`, `toast`, `action`, `close`): true when it
  *   handled it. Without it, `navigate` opens a web page in a new tab, and the others do nothing.
  */
-export function createExtensionHost({ document, window, sandboxUrl, getState, dispatch, storage, onError, onRequest, onRendered, console: log = console }) {
+export function createExtensionHost({ document, window, sandboxUrl, getState, dispatch, storage, onError, onAppEvent, onRequest, onRendered, console: log = console }) {
   /** Every live iframe. */
   const instances = new Set();
   /** What the extensions threw, by handle, target and message: `{handle, target, message, stack}`. */
   const reported = new Map();
+  /** App events emitted via `shopify.appEvents.emit()`: `{handle, target, eventHandle, attributes}`. */
+  const emitted = [];
+  const MAX_APP_EVENTS = 200;
   const slots = new Map();
   /** The hidden frames of the targets that render nothing, by `handle target`. */
   const runnables = new Map();
@@ -422,6 +427,19 @@ export function createExtensionHost({ document, window, sandboxUrl, getState, di
       case 'analytics':
         log.debug?.(`[${instance.ext.handle}] analytics`, data.name, data.data);
         break;
+      case 'appEvent': {
+        const record = {
+          handle: instance.ext.handle,
+          target: instance.target,
+          eventHandle: data.eventHandle,
+          attributes: data.attributes ?? {},
+        };
+        if (emitted.length >= MAX_APP_EVENTS) emitted.shift();
+        emitted.push(record);
+        log.debug?.(`[${instance.ext.handle}] appEvent`, record.eventHandle, record.attributes);
+        onAppEvent?.(record, instance);
+        break;
+      }
       case 'log':
         log[data.level]?.(`[${instance.ext.handle}]`, ...(data.args ?? []));
         break;
@@ -561,6 +579,8 @@ export function createExtensionHost({ document, window, sandboxUrl, getState, di
     refusals,
     /** `[{handle, target, message, stack}]`: what the extensions threw since the page loaded. */
     errors: () => [...reported.values()],
+    /** `[{handle, target, eventHandle, attributes}]`: app events emitted via `shopify.appEvents.emit()`. */
+    appEvents: () => [...emitted],
     attach,
     detach,
     update,

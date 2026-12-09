@@ -1048,6 +1048,7 @@ function functionsOverview(ctx) {
   const { state } = ctx;
   const refused = new Set((ctx.refusals ?? []).map((refusal) => refusal.handle));
   const thrown = ctx.extensionErrors ?? [];
+  const events = ctx.appEvents ?? [];
   const failed = new Set(thrown.map((error) => error.handle));
   // What `?functions=` asked for and has no run here: its entries stand out, and a note says
   // so when none of them names it.
@@ -1097,6 +1098,10 @@ function functionsOverview(ctx) {
       h('ul', null, thrown.map((error) => h('li', { key: `${error.handle}:${error.target}:${error.message}`, class: focused(error.handle) },
         h('strong', null, error.handle), h('code', null, error.target), ` ${error.message}`,
         error.stack && h('details', null, h('summary', null, 'Stack'), h('pre', { class: 'lsf-fn-stack' }, error.stack)))))),
+    events.length > 0 && h('div', { 'data-test': 'app-events' }, h('h4', null, 'App events'),
+      h('ul', null, events.map((event, index) => h('li', { key: `${index}:${event.handle}:${event.eventHandle}`, class: focused(event.handle) },
+        h('strong', null, event.handle), h('code', null, event.eventHandle),
+        Object.keys(event.attributes ?? {}).length > 0 && h('code', null, JSON.stringify(event.attributes)))))),
     extensions.length > 0 && h('div', null, h('h4', null, 'Extensions'),
       h('ul', null, extensions.map((ext) => h('li', { key: ext.handle, class: focused(ext.handle) }, h('strong', null, ext.handle), h('span', { class: 'lsf-muted' }, ` ${ext.apiVersion} · `), refused.has(ext.handle) && h('span', { class: 'lsf-chip is-error' }, 'not loaded'), failed.has(ext.handle) && h('span', { class: 'lsf-chip is-error' }, 'error'), (ext.targets ?? []).map((target) => h('code', null, target)))))),
     // The app is not installed on the shop: its extensions are not loaded, and say why.

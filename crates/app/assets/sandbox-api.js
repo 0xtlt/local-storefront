@@ -6,9 +6,9 @@
 // `createRuntime` to `LsfSandbox`; `sandbox.js` wires it to the page.
 //
 // Values are signals, `shopify.lines.value`, and an extension built with Preact passes its own
-// `Signal` class to `shopify.setSignals`, so it re-renders by itself. The API releases the
-// page runs (2026-10, 2027-01) look the same from here: `extension-host.js` decides whether an
-// extension runs at all (`api-versions.js`).
+// `Signal` class to `shopify.setSignals`, so it re-renders by itself. `extension-host.js` decides
+// whether an extension runs at all (`api-versions.js`), and this runtime gates versioned APIs
+// such as `shopify.appEvents` (2027-01 and later).
 (function (global) {
   'use strict';
   const Sandbox = (global.LsfSandbox = global.LsfSandbox || {});
@@ -410,18 +410,147 @@
     };
   }
 
+  // --- App Events (2027-01+) ------------------------------------------------------------
+
+  const APP_EVENTS_MIN_VERSION = '2027-01';
+  const APP_EVENT_HANDLE = /^[A-Za-z0-9_.\-/]{1,128}$/;
+  const APP_EVENT_KEY = /^[A-Za-z0-9_.\-]{1,64}$/;
+  const APP_EVENT_MAX_KEYS = 15;
+  const APP_EVENT_MAX_STRING = 128;
+  const APP_EVENT_BURST = 20;
+  const APP_EVENT_REFILL_PER_SEC = 2;
+  const APP_EVENT_MAX_HELD = 50;
+
+  function supportsAppEvents(apiVersion) {
+    return typeof apiVersion === 'string'
+      && (apiVersion === 'unstable' || (/^\d{4}-\d{2}$/.test(apiVersion) && apiVersion >= APP_EVENTS_MIN_VERSION));
+  }
+
+  function validateAppEvent(eventHandle, attributes) {
+    const errors = [];
+    if (typeof eventHandle !== 'string' || eventHandle.length === 0) {
+      errors.push('eventHandle must be a non-empty string.');
+    } else if (eventHandle.length > 128) {
+      errors.push('eventHandle must be at most 128 characters.');
+    } else if (!APP_EVENT_HANDLE.test(eventHandle)) {
+      errors.push('eventHandle may contain only alphanumeric ASCII characters, underscores, periods, hyphens, and forward slashes.');
+    }
+
+    const cleanAttributes = {};
+    if (attributes !== undefined) {
+      if (Object.prototype.toString.call(attributes) !== '[object Object]') {
+        errors.push('attributes must be a plain object.');
+      } else {
+        const keys = Object.keys(attributes);
+        if (keys.length > APP_EVENT_MAX_KEYS) {
+          errors.push('attributes must have at most 15 keys.');
+        }
+        for (const key of keys) {
+          if (!APP_EVENT_KEY.test(key)) {
+            errors.push('Attribute key "' + key + '" must be 1 to 64 alphanumeric ASCII characters, underscores, periods, or hyphens.');
+            continue;
+          }
+          const value = attributes[key];
+          if (typeof value === 'string') {
+            if (Array.from(value).length > APP_EVENT_MAX_STRING) {
+              errors.push('Attribute "' + key + '" string value must be at most 128 characters.');
+            } else {
+              cleanAttributes[key] = value;
+            }
+          } else if (typeof value === 'number') {
+            if (!Number.isFinite(value)) {
+              errors.push('Attribute "' + key + '" must be a finite number.');
+            } else {
+              cleanAttributes[key] = value;
+            }
+          } else if (typeof value === 'boolean') {
+            cleanAttributes[key] = value;
+          } else {
+            errors.push('Attribute "' + key + '" must be a string, finite number, or boolean.');
+          }
+        }
+      }
+    }
+
+    if (errors.length > 0) return { ok: false, error: errors.join(' ') };
+    return { ok: true, attributes: cleanAttributes };
+  }
+
+  /** Token bucket: burst of 20 events, refilled at 2 events per second. */
+  function createAppEventLimiter(now) {
+    let tokens = APP_EVENT_BURST;
+    let last = now();
+    return function take() {
+      const current = now();
+      const elapsed = Math.max(0, current - last);
+      tokens = Math.min(APP_EVENT_BURST, tokens + (elapsed / 1000) * APP_EVENT_REFILL_PER_SEC);
+      last = current;
+      if (tokens < 1) return false;
+      tokens -= 1;
+      return true;
+    };
+  }
+
   // --- The runtime -----------------------------------------------------------------------
 
   /**
    * @param {object} options
    * @param {(message: object) => void} options.post   sends a message to the page
    * @param {object} options.init                      the `init` message of the page
+   * @param {() => number} [options.now]               clock in ms, for rate-limit tests
    */
-  function createRuntime({ post, init }) {
+  function createRuntime({ post, init, now }) {
     const { target, ext, script } = init;
     let state = init.state;
     let ctx = init.ctx || {};
     let SignalClass = createSignalClass();
+    const clock = typeof now === 'function' ? now : () => Date.now();
+    let consentOverride = null;
+
+    function resolveCustomerPrivacy(s) {
+      const base = (s && s.customerPrivacy) || {};
+      const baseAllowed = base.allowedProcessing || {};
+      const baseVisitor = base.visitorConsent || {};
+      const allowed = {
+        analytics: baseAllowed.analytics !== false,
+        marketing: baseAllowed.marketing !== false,
+        preferences: baseAllowed.preferences !== false,
+        saleOfData: baseAllowed.saleOfData !== false,
+      };
+      const visitor = { ...baseVisitor };
+      if (consentOverride) {
+        for (const key of ['analytics', 'marketing', 'preferences', 'saleOfData']) {
+          if (typeof consentOverride[key] === 'boolean') {
+            allowed[key] = consentOverride[key];
+            visitor[key] = consentOverride[key];
+          }
+        }
+      }
+      return {
+        allowedProcessing: allowed,
+        metafields: base.metafields || [],
+        visitorConsent: visitor,
+        shouldShowBanner: Boolean(base.shouldShowBanner),
+        saleOfDataRegion: Boolean(base.saleOfDataRegion),
+      };
+    }
+
+    const heldAppEvents = [];
+    const customerAccount = target.indexOf('customer-account.') === 0;
+    const inShopApp = !customerAccount && init.variant === 'shop';
+
+    function flushAppEvents() {
+      if (heldAppEvents.length === 0) return;
+      const privacy = resolveCustomerPrivacy(state);
+      if (privacy.allowedProcessing.analytics === false && privacy.visitorConsent.analytics === false) {
+        heldAppEvents.length = 0;
+        return;
+      }
+      if (inShopApp || !privacy.allowedProcessing.analytics) return;
+      for (const entry of heldAppEvents.splice(0)) {
+        post({ type: 'appEvent', eventHandle: entry.eventHandle, attributes: entry.attributes });
+      }
+    }
 
     // Signals are made when an extension first reads them, with the class it handed to
     // `setSignals` by then; every update recomputes the ones that exist.
@@ -454,6 +583,7 @@
         entry.last = text;
         entry.signal.value = value;
       }
+      flushAppEvents();
     }
 
     // Requests to the page that wait for an answer.
@@ -474,7 +604,6 @@
     const locale = languageOf(state);
     const currency = (state.cost && state.cost.currencyCode) || (state.shop && state.shop.currencyCode) || 'USD';
     const capabilities = capabilityNames(ext.capabilities);
-    const customerAccount = target.indexOf('customer-account.') === 0;
     const api = {};
     const registered = new Map();
 
@@ -531,6 +660,34 @@
       },
       visitor: () => Promise.resolve({ type: 'success' }),
     };
+    if (supportsAppEvents(init.apiVersion)) {
+      const takeToken = createAppEventLimiter(clock);
+      api.appEvents = {
+        emit(eventHandle, attributes) {
+          try {
+            const checked = validateAppEvent(eventHandle, attributes);
+            if (!checked.ok) return Promise.resolve({ success: false, error: checked.error });
+            if (!takeToken()) {
+              return Promise.resolve({ success: false, error: 'Exceeded emission rate limit.' });
+            }
+            const privacy = resolveCustomerPrivacy(state);
+            if (privacy.allowedProcessing.analytics === false && privacy.visitorConsent.analytics === false) {
+              heldAppEvents.length = 0;
+              return Promise.resolve({ success: true });
+            }
+            if (inShopApp || !privacy.allowedProcessing.analytics) {
+              if (heldAppEvents.length >= APP_EVENT_MAX_HELD) heldAppEvents.shift();
+              heldAppEvents.push({ eventHandle, attributes: checked.attributes });
+              return Promise.resolve({ success: true });
+            }
+            post({ type: 'appEvent', eventHandle, attributes: checked.attributes });
+            return Promise.resolve({ success: true });
+          } catch (error) {
+            return Promise.resolve({ success: false, error: String((error && error.message) || error) });
+          }
+        },
+      };
+    }
     api.localization = {
       acceptedAddressInputFieldsForCountry: () =>
         Promise.resolve(['firstName', 'lastName', 'company', 'address1', 'address2', 'city', 'zip', 'provinceCode', 'phone']),
@@ -589,13 +746,7 @@
       signalProperty(api, 'appMetafields', appMetafields);
       signalProperty(api, 'localizedFields', () => []);
       signalProperty(api, 'checkoutSettings', () => ({ orderSubmission: 'ORDER', shippingAddress: { isEditable: true } }));
-      signalProperty(api, 'customerPrivacy', () => ({
-        allowedProcessing: { analytics: true, marketing: true, preferences: true, saleOfData: true },
-        metafields: [],
-        visitorConsent: {},
-        shouldShowBanner: false,
-        saleOfDataRegion: false,
-      }));
+      signalProperty(api, 'customerPrivacy', resolveCustomerPrivacy);
       signalProperty(api, 'instructions', () => ({
         attributes: { canUpdateAttributes: true },
         delivery: { canSelectCustomAddress: true },
@@ -616,7 +767,16 @@
       signalProperty(api.buyerIdentity, 'phone', (s) => (s.buyer && s.buyer.phone) || undefined);
       signalProperty(api.buyerIdentity, 'customer', (s) => mapCustomer(s.buyer && s.buyer.customer));
       signalProperty(api.buyerIdentity, 'purchasingCompany', (s) => mapPurchasingCompany(s.buyer && s.buyer.purchasingCompany));
-      api.applyTrackingConsentChange = () => Promise.resolve({ type: 'success' });
+      api.applyTrackingConsentChange = (change) => {
+        if (change && change.type === 'changeVisitorConsent') {
+          consentOverride = { ...(consentOverride || {}) };
+          for (const key of ['analytics', 'marketing', 'preferences', 'saleOfData']) {
+            if (typeof change[key] === 'boolean') consentOverride[key] = change[key];
+          }
+          refresh(state, ctx);
+        }
+        return Promise.resolve({ type: 'success' });
+      };
 
       // --- The buyer journey
       api.buyerJourney = {};

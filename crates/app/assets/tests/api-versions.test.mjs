@@ -9,6 +9,8 @@ const ext = (apiVersion, metafields) => ({ handle: 'x', apiVersion, metafields }
 test('runs 2026-10 and the 2027-01 release candidate, nothing else', () => {
   assert.deepEqual(Object.keys(API_VERSIONS), ['2026-10', '2027-01']);
   for (const version of ['2026-10', '2027-01']) assert.equal(refusalOf(ext(version)), null, version);
+  assert.equal(API_VERSIONS['2026-10'].appEvents, false);
+  assert.equal(API_VERSIONS['2027-01'].appEvents, true);
 });
 
 test('refuses the API versions before 2026-10, the ones after 2027-01 and the unknown', () => {

@@ -8,7 +8,7 @@ import { checkoutState, settle } from './harness.mjs';
 
 const SANDBOX = 'http://localhost/__lsf/checkout/assets/sandbox.html';
 
-function setup({ extensions, storage, state, server = false, onRequest } = {}) {
+function setup({ extensions, storage, state, server = false, onRequest, onAppEvent } = {}) {
   const document = new FakeDocument();
   const listeners = [];
   const window = {
@@ -55,6 +55,7 @@ function setup({ extensions, storage, state, server = false, onRequest } = {}) {
         },
     storage,
     onRequest,
+    onAppEvent,
     console: log,
   });
   const slot = document.createElement('div');
@@ -688,4 +689,21 @@ test('a frame is pending until its target rendered, threw, or said nothing in ti
   // Once: a second word changes nothing.
   host.onMessage({ source: frame.iframe.contentWindow, data: { lsf: true, type: 'rendered' } });
   assert.equal(rendered, 1);
+});
+
+test('records and logs appEvent messages emitted by extensions', () => {
+  const seen = [];
+  const { host, slot, connect, from, log } = setup({
+    extensions: [{ handle: 'upsell', apiVersion: '2027-01', script: '/u.js', targets: [BLOCK] }],
+    onAppEvent: (event) => seen.push(event),
+  });
+  host.attach(slot, BLOCK);
+  connect();
+  const [frame] = host.instances();
+  from(frame, { type: 'appEvent', eventHandle: 'offer_viewed', attributes: { offer_id: 'summer_bundle', count: 2 } });
+  assert.deepEqual(host.appEvents(), [
+    { handle: 'upsell', target: BLOCK, eventHandle: 'offer_viewed', attributes: { offer_id: 'summer_bundle', count: 2 } },
+  ]);
+  assert.deepEqual(seen, host.appEvents());
+  assert.deepEqual(log.calls.at(-1), ['debug', '[upsell] appEvent', 'offer_viewed', { offer_id: 'summer_bundle', count: 2 }]);
 });

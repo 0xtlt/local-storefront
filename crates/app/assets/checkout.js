@@ -78,6 +78,9 @@ export function startCheckout({ root, initial, document, window, location, fetch
     onError: () => {
       if (ui.functionsOpen) paint();
     },
+    onAppEvent: () => {
+      if (ui.functionsOpen) paint();
+    },
     onRendered: () => markReady(),
   });
 
@@ -107,7 +110,7 @@ export function startCheckout({ root, initial, document, window, location, fetch
   function paint() {
     document.body?.setAttribute?.('data-variant', state.variant);
     const has = (target) => host.hasTarget(target);
-    render(root, renderPage({ state, ui, slot, has, actions, location: location.href, refusals: host.refusals(), extensionErrors: host.errors(), preview }));
+    render(root, renderPage({ state, ui, slot, has, actions, location: location.href, refusals: host.refusals(), extensionErrors: host.errors(), appEvents: host.appEvents(), preview }));
     badgeLift();
     host.update(state);
     markReady();

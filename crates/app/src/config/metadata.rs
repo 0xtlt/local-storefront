@@ -23,6 +23,9 @@ pub(crate) struct Release {
     pub version: String,
     /// `optional` or `required`: whether a metafield declaration needs an `owner_type`.
     pub metafield_owner_type: String,
+    /// Whether checkout and customer account UI extensions expose `shopify.appEvents`.
+    #[serde(default)]
+    pub app_events: bool,
 }
 
 #[derive(Deserialize)]
