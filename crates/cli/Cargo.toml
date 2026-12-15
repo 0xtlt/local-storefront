@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 chrono.workspace = true
 lsf-core.workspace = true
-lsf-theme.workspace = true
+lsf-theme = { workspace = true, features = ["image-cdn"] }
 lsf-fmt.workspace = true
 lsf-liquid.workspace = true
 lsf-app.workspace = true

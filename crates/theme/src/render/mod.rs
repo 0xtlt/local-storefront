@@ -422,6 +422,39 @@ impl Renderer {
         rendered
     }
 
+    /// Renders a storefront page at `path_and_query` (for example `"/products/shirt?variant=1"`)
+    /// using the shop's domain as host, a fresh [`Session::initial`], and [`Target::Page`].
+    ///
+    /// Locale and market subfolder prefixes (such as `/fr/products/shirt`) are resolved against
+    /// `store`.
+    pub fn render_path(&self, store: &Arc<Store>, path_and_query: &str) -> Rendered {
+        let host = store
+            .shop
+            .domain
+            .as_deref()
+            .filter(|host| !host.is_empty())
+            .unwrap_or_else(|| {
+                if store.shop.permanent_domain.is_empty() {
+                    crate::site::DEFAULT_HOST
+                } else {
+                    store.shop.permanent_domain.as_str()
+                }
+            });
+        let request = Request::from_path(host, path_and_query).for_store(store);
+        self.render_request(store, request)
+    }
+
+    /// Renders a storefront page for `request` using a fresh [`Session::initial`] and
+    /// [`Target::Page`].
+    ///
+    /// Unlike [`Renderer::render_path`], `request` is used as given; callers handling locale or
+    /// market subfolder prefixes should call [`Request::for_store`] first (for example
+    /// `request.for_store(store)`).
+    pub fn render_request(&self, store: &Arc<Store>, request: Request) -> Rendered {
+        let session = Session::initial(store);
+        self.render(store.clone(), request, session, &Target::Page)
+    }
+
     /// Renders an already resolved page. Used for the endpoints that render a section against
     /// a resource of their own (product recommendations, predictive search).
     pub fn render_page(&self, site: &Arc<Site>, page: Page, target: &Target) -> Rendered {

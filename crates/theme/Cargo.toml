@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+# Local image CDN: resizing, cropping, lossy WebP/AVIF encoding, and placeholder generation.
+image-cdn = ["dep:image", "dep:libwebp-sys"]
+
 [dependencies]
 lsf-core.workspace = true
 lsf-liquid.workspace = true
@@ -13,9 +18,9 @@ chrono.workspace = true
 indexmap.workspace = true
 serde_json.workspace = true
 # `avif` encodes with rav1e, in Rust; `rayon` lets it use every core.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "avif", "rayon"] }
+image = { version = "0.25", default-features = false, optional = true, features = ["jpeg", "png", "gif", "webp", "bmp", "avif", "rayon"] }
 # The encoder of lossy WebP: `image` only writes lossless WebP. It builds libwebp from its sources.
-libwebp-sys = "0.14"
+libwebp-sys = { version = "0.14", optional = true }
 md-5 = "0.11"
 sha1 = "0.11"
 sha2 = "0.11"
