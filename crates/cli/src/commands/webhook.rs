@@ -141,7 +141,8 @@ fn sample_records(
         crate::output::print_diagnostics(&diagnostics);
         return Err("the store data has errors (see above)".to_string());
     }
-    Ok(ShopSamples(ShopState::seeded(&store, app)))
+    let admin_app = app.map(lsf_app::admin::app_config::AdminApp::from);
+    Ok(ShopSamples(ShopState::seeded(&store, admin_app.as_ref())))
 }
 
 /// What to do about a subscription that leads off this machine: the command starts no server.

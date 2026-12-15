@@ -2297,8 +2297,8 @@ fn a_checkout_order_names_the_inventory_item_of_its_variant() {
         item,
         crate::admin::domains::catalog::inventory_item_gid(id(&variant["id"]))
     );
-    let result = crate::checkout::CheckoutResult {
-        lines: vec![crate::checkout::ResultLine {
+    let result = crate::admin::checkout_bridge::CheckoutResult {
+        lines: vec![crate::admin::checkout_bridge::ResultLine {
             id: "gid://shopify/CartLine/1".into(),
             variant_id: id(&variant["id"]),
             product_id: id(&product["id"]),

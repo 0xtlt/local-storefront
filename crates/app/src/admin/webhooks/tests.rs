@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::admin::api::HttpRequest;
+use crate::admin::app_config::WebhookSubscriptionConfig;
 use crate::admin::state::Event;
-use crate::config::WebhookSubscriptionConfig;
 
 /// A request the backend received.
 #[derive(Clone, Debug)]

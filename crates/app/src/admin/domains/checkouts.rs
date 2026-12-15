@@ -88,11 +88,11 @@ pub struct Checkout<'a> {
     /// How many orders the session placed before this checkout: a cart's checkouts after an
     /// order are other checkouts.
     pub generation: u64,
-    pub result: &'a crate::checkout::CheckoutResult,
+    pub result: &'a crate::admin::checkout_bridge::CheckoutResult,
     pub customer_id: Option<u64>,
     pub email: Option<&'a str>,
     pub phone: Option<&'a str>,
-    pub shipping_address: Option<&'a crate::checkout::Address>,
+    pub shipping_address: Option<&'a crate::admin::checkout_bridge::Address>,
     pub note: &'a str,
     pub attributes: &'a [(String, String)],
     /// The name of the payment method chosen: the checkout's gateway.
@@ -379,7 +379,10 @@ pub(super) fn customer_by_email(state: &ShopState, email: &str) -> Option<String
 }
 
 /// A `MailingAddress` of an address of the checkout, its id lsf-core's of `key`.
-pub(super) fn mailing_address(address: &crate::checkout::Address, key: &str) -> Value {
+pub(super) fn mailing_address(
+    address: &crate::admin::checkout_bridge::Address,
+    key: &str,
+) -> Value {
     let address = address.clone().normalized();
     let core = lsf_core::store::Address {
         id: stable_id("address", key),
@@ -991,13 +994,13 @@ mod tests {
     use crate::admin::state::{Clock, ShopState, parse_gid};
 
     /// A line of the result of a checkout, for the first variant of the demo store.
-    fn result(shop: &ShopState) -> crate::checkout::CheckoutResult {
+    fn result(shop: &ShopState) -> crate::admin::checkout_bridge::CheckoutResult {
         let variant = shop.keys("ProductVariant").next().unwrap().to_string();
         let record = shop.get(&variant).unwrap();
         let product = record["product"].as_str().unwrap();
         let price = crate::admin::state::value::exact_cents(record.get("price")).unwrap();
-        crate::checkout::CheckoutResult {
-            lines: vec![crate::checkout::ResultLine {
+        crate::admin::checkout_bridge::CheckoutResult {
+            lines: vec![crate::admin::checkout_bridge::ResultLine {
                 id: "gid://shopify/CartLine/1".into(),
                 variant_id: parse_gid(&variant).unwrap().1,
                 product_id: parse_gid(product).unwrap().1,
@@ -1008,7 +1011,7 @@ mod tests {
                 total: price * 2,
                 ..Default::default()
             }],
-            cost: crate::checkout::Cost {
+            cost: crate::admin::checkout_bridge::Cost {
                 subtotal: price * 2,
                 total: price * 2,
                 due_now: price * 2,

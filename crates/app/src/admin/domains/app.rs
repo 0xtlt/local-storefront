@@ -24,35 +24,33 @@ use lsf_core::store::{CheckoutDiscount, model::CheckoutDiscountClass};
 use lsf_core::util::stable_id;
 use serde_json::{Value, json};
 
+use crate::admin::app_config::{AdminApp, AdminFunctionOwner, AdminFunctionSpec};
 use crate::admin::state::seed::Seed;
 use crate::admin::state::value;
 use crate::admin::state::{ShopState, gid};
-use crate::config::{App, FunctionExtension, TargetKind};
 
-/// The client id of the app when there is none (no `--app`, or no `client_id` in
-/// `shopify.app.toml`).
-pub const LOCAL_CLIENT_ID: &str = "lsf-local-client-id";
+pub use crate::admin::app_config::LOCAL_CLIENT_ID;
 
 /// The title of the app when there is none.
 pub const LOCAL_APP_TITLE: &str = "lsf";
 
 /// The client id of the app: `client_id` of `shopify.app.toml`, else [`LOCAL_CLIENT_ID`].
-pub fn client_id(app: Option<&App>) -> String {
+pub fn client_id(app: Option<&AdminApp>) -> String {
     app.and_then(|app| app.client_id.clone())
         .filter(|id| !id.is_empty())
         .unwrap_or_else(|| LOCAL_CLIENT_ID.to_string())
 }
 
 /// The numeric id of the app (`gid://shopify/App/<id>`): stable for its client id.
-pub fn app_id(app: Option<&App>) -> u64 {
+pub fn app_id(app: Option<&AdminApp>) -> u64 {
     stable_id("app", &client_id(app))
 }
 
-pub fn app_gid(app: Option<&App>) -> String {
+pub fn app_gid(app: Option<&AdminApp>) -> String {
     gid("App", app_id(app))
 }
 
-pub fn installation_gid(app: Option<&App>) -> String {
+pub fn installation_gid(app: Option<&AdminApp>) -> String {
     gid(
         "AppInstallation",
         stable_id("app_installation", &client_id(app)),
@@ -61,7 +59,7 @@ pub fn installation_gid(app: Option<&App>) -> String {
 
 /// The id of a Function: a UUID, as Shopify's are, stable for the app and the handle. It is
 /// also the key of its `ShopifyFunction` record, which has no GID.
-pub fn function_id(app: Option<&App>, handle: &str) -> String {
+pub fn function_id(app: Option<&AdminApp>, handle: &str) -> String {
     value::uuid(&format!("function/{}/{handle}", client_id(app)))
 }
 
@@ -78,64 +76,19 @@ pub fn discount_gid(discount: &CheckoutDiscount) -> String {
     gid(node, discount.id)
 }
 
-/// What a Function owner is in the Admin API, by the target kind the checkout runs it for:
-/// its type and the `MetafieldOwnerType` of its metafields.
-fn owner_of(kind: TargetKind) -> Option<(&'static str, &'static str)> {
-    Some(match kind {
-        TargetKind::CartTransform => ("CartTransform", "CARTTRANSFORM"),
-        TargetKind::DeliveryCustomization => ("DeliveryCustomization", "DELIVERY_CUSTOMIZATION"),
-        TargetKind::PaymentCustomization => ("PaymentCustomization", "PAYMENT_CUSTOMIZATION"),
-        TargetKind::Validation => ("Validation", "VALIDATION"),
-        _ => return None,
-    })
-}
-
 /// The GID of the cart transform, customization or validation that runs a Function: the
 /// Function's position in the app from 1, as the checkout's owner ids have it.
 pub fn owner_gid(type_name: &str, function_index: usize) -> String {
     gid(type_name, function_index as u64 + 1)
 }
 
-/// The `apiType` of a Function, from its targets.
-pub fn api_type(function: &FunctionExtension) -> &'static str {
-    let mut kinds = function.targets.iter().map(|target| target.kind);
-    let first = kinds.next();
-    match first {
-        Some(TargetKind::LinesDiscounts | TargetKind::DeliveryDiscounts)
-        | Some(TargetKind::LinesDiscountsFetch | TargetKind::DeliveryDiscountsFetch) => "discounts",
-        Some(TargetKind::ProductDiscount) => "product_discounts",
-        Some(TargetKind::OrderDiscount) => "order_discounts",
-        Some(TargetKind::ShippingDiscount) => "shipping_discounts",
-        Some(TargetKind::CartTransform) => "cart_transform",
-        Some(TargetKind::DeliveryCustomization) => "delivery_customization",
-        Some(TargetKind::PaymentCustomization) => "payment_customization",
-        Some(TargetKind::Validation | TargetKind::ValidationFetch) => "cart_checkout_validation",
-        _ => {
-            let target = function
-                .targets
-                .first()
-                .map_or("", |target| target.target.as_str());
-            if target.contains("fulfillment-constraint") {
-                "fulfillment_constraints"
-            } else if target.contains("order-routing") {
-                "order_routing_location_rule"
-            } else if target.contains("pickup-point") {
-                "pickup_point_delivery_option_generator"
-            } else if target.contains("local-pickup") {
-                "local_pickup_delivery_option_generator"
-            } else {
-                "function"
-            }
-        }
-    }
+/// The `apiType` of a Function.
+pub fn api_type(function: &AdminFunctionSpec) -> &str {
+    function.api_type.as_str()
 }
 
-fn function_title(function: &FunctionExtension) -> String {
-    function
-        .name
-        .clone()
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| function.handle.clone())
+fn function_title(function: &AdminFunctionSpec) -> String {
+    function.title()
 }
 
 pub fn seed(seed: &mut Seed) {
@@ -207,7 +160,7 @@ pub fn seed(seed: &mut Seed) {
     // The install the shop starts with, in the history the Partner API reads.
     partner::seed(seed);
 
-    let functions: Vec<&FunctionExtension> = app
+    let functions: Vec<&AdminFunctionSpec> = app
         .map(|app| app.functions.iter().collect())
         .unwrap_or_default();
     for function in &functions {
@@ -224,11 +177,7 @@ pub fn seed(seed: &mut Seed) {
                 "app": app_gid,
                 "appKey": client_id,
                 "description": null,
-                "inputQuery": function
-                    .targets
-                    .iter()
-                    .map(|target| target.input_query.as_str())
-                    .find(|query| !query.trim().is_empty()),
+                "inputQuery": function.input_query,
                 "useCreationUi": true,
             })),
         );
@@ -248,12 +197,6 @@ pub fn seed(seed: &mut Seed) {
         let Some(&enabled) = store.checkout.owners.get(&function.handle) else {
             continue;
         };
-        let mut kinds: Vec<TargetKind> = Vec::new();
-        for target in &function.targets {
-            if owner_of(target.kind).is_some() && !kinds.contains(&target.kind) {
-                kinds.push(target.kind);
-            }
-        }
         // Whether a failed run blocks the checkout (`block_on_failure`), on the owners that have
         // the field: the validation and the cart transform.
         let block_on_failure = store
@@ -268,26 +211,25 @@ pub fn seed(seed: &mut Seed) {
             .functions
             .get(&function.handle)
             .unwrap_or(&empty);
-        for kind in kinds {
-            let Some((type_name, owner_type)) = owner_of(kind) else {
-                continue;
-            };
+        for &kind in &function.owners {
+            let type_name = kind.type_name();
+            let owner_type = kind.metafield_owner_type();
             // A cart transform cannot be turned off: one that is not enabled is not there.
-            if kind == TargetKind::CartTransform && !enabled {
+            if kind == AdminFunctionOwner::CartTransform && !enabled {
                 continue;
             }
             let id = owner_gid(type_name, index);
             let metafields = seed.checkout_metafields(&id, owner_type, &created, config);
             let function_id = function_id(app, &function.handle);
             let record = match kind {
-                TargetKind::CartTransform => json!({
+                AdminFunctionOwner::CartTransform => json!({
                     "__typename": type_name,
                     "id": id,
                     "functionId": function_id,
                     "blockOnFailure": block_on_failure,
                     "metafields": metafields,
                 }),
-                TargetKind::Validation => json!({
+                AdminFunctionOwner::Validation => json!({
                     "__typename": type_name,
                     "id": id,
                     "title": function_title(function),
@@ -338,13 +280,7 @@ fn seed_customer_account_pages(seed: &mut Seed) {
     }
     let Some(app) = seed.app else { return };
     let client_id = client_id(Some(app));
-    let full_pages = app.ui_extensions.iter().filter(|extension| {
-        extension
-            .targets
-            .iter()
-            .any(|target| target.target == "customer-account.page.render")
-    });
-    for (position, extension) in (NATIVE_PAGES.len() as u64..).zip(full_pages) {
+    for (position, extension) in (NATIVE_PAGES.len() as u64..).zip(&app.customer_account_pages) {
         let uuid = value::uuid(&format!(
             "customer_account_page/{client_id}/{}",
             extension.handle
@@ -354,7 +290,7 @@ fn seed_customer_account_pages(seed: &mut Seed) {
             "id": gid("CustomerAccountAppExtensionPage", base + position),
             "handle": uuid,
             "appExtensionUuid": uuid,
-            "title": extension.name.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| extension.handle.clone()),
+            "title": extension.title(),
         }));
     }
 }
@@ -504,7 +440,7 @@ pub struct Reinstalled {
 /// reinstall ([`super::content::remove_app_owned_metaobject_definitions`]). The app's history on
 /// the shop, which the Partner API reads, gets the uninstall ([`partner::uninstalled`]). Its UI
 /// extensions are not records: the pages stop rendering them while the app is not installed
-/// (`crate::config::NOT_INSTALLED`).
+/// (`crate::admin::app_config::NOT_INSTALLED`).
 pub fn uninstall(state: &mut ShopState) -> Uninstalled {
     billing::cancel_on_uninstall(state);
     let function_owners = remove_function_owners(state);

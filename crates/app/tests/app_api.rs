@@ -18,7 +18,7 @@ const SECRET: &str = "test-secret";
 const GRAPHQL: &str = "/admin/api/2026-10/graphql.json";
 const HOST: &str = "127.0.0.1:9292";
 
-fn api(store: &lsf_core::Store, app: Option<lsf_app::config::App>) -> AdminApi {
+fn api(store: &lsf_core::Store, app: Option<lsf_app::admin::app_config::AdminApp>) -> AdminApi {
     AdminApi::new(
         store,
         AdminOptions {

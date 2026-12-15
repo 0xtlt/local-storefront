@@ -3,16 +3,40 @@
 
 use serde_json::{Value, json};
 
-use super::{Buyer, for_checkout};
-use crate::admin::domains::orders::{PlacedOrder, record_placed_order};
-use crate::admin::domains::test_support::{demo, demo_store, run};
-use crate::admin::state::ShopState;
-use crate::checkout::pipeline::compute;
-use crate::checkout::{
+mod support;
+
+use lsf_app::admin::domains::app::code_discounts::{Buyer, Refused, for_checkout};
+use lsf_app::admin::domains::orders::{PlacedOrder, RecordedOrder, record_placed_order};
+use lsf_app::admin::graphql::{self, Request};
+use lsf_app::admin::resolve::{Registry, ShopResolver};
+use lsf_app::admin::state::ShopState;
+use lsf_app::checkout::pipeline::compute;
+use lsf_app::checkout::{
     Address, AllocationMethod, CheckoutConfig, CheckoutResult, CheckoutState, DiscountClass,
     DiscountTarget, DiscountValue, ShippingRate, TargetSelection,
 };
-use crate::config::{App, Selection};
+use lsf_app::config::{App, Selection};
+
+fn demo_store() -> lsf_core::Store {
+    support::demo_store()
+}
+
+fn demo() -> ShopState {
+    ShopState::seeded(&demo_store(), None)
+}
+
+fn run(shop: &mut ShopState, query: &str, variables: Value) -> Value {
+    let mut resolver = ShopResolver::new(shop, Registry::standard());
+    let mut answer = graphql::run(
+        lsf_app::admin::schema::admin(),
+        &mut resolver,
+        &Request::new(query).with_variables(variables),
+        None,
+    );
+    answer.extensions.extend(resolver.extensions());
+    answer.extensions.remove("cost");
+    answer.to_json()
+}
 
 /// Variants of the demo store.
 const TEE: u64 = 7082666010490; // 32.00
@@ -108,7 +132,10 @@ fn checkout(
                 customer_id,
                 email: state.email.as_deref(),
             },
-        ),
+        )
+        .into_iter()
+        .map(Into::into)
+        .collect(),
         ..CheckoutConfig::default()
     };
     compute(
@@ -155,14 +182,15 @@ fn try_place(
     shop: &mut ShopState,
     result: &CheckoutResult,
     email: Option<&str>,
-) -> Result<crate::admin::domains::orders::RecordedOrder, super::Refused> {
+) -> Result<RecordedOrder, Refused> {
+    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(result);
     record_placed_order(
         shop,
         &PlacedOrder {
             id: None,
             number: None,
             processed_at: "2026-05-01T09:30:00Z".parse().unwrap(),
-            result,
+            result: &bridge_result,
             customer_id: None,
             company_location_id: None,
             email,
@@ -410,7 +438,7 @@ fn a_code_for_listed_customers_or_once_per_customer_follows_the_buyer() {
         .as_str()
         .unwrap()
         .to_string();
-    let id = crate::admin::state::parse_gid(&customer).unwrap().1;
+    let id = lsf_app::admin::state::parse_gid(&customer).unwrap().1;
     let all = json!({"value": {"percentage": 0.1}, "items": {"all": true}});
     basic(
         &mut shop,
@@ -500,7 +528,7 @@ fn a_code_for_segments_applies_to_their_members() {
                "customerGets": {"value": {"percentage": 0.1}, "items": {"all": true}}}),
     );
     let customer = shop.keys("Customer").next().unwrap().to_string();
-    let id = crate::admin::state::parse_gid(&customer).unwrap().1;
+    let id = lsf_app::admin::state::parse_gid(&customer).unwrap().1;
     let cart = [(TEE, 1)];
     assert_eq!(
         checkout(&shop, &cart, &entering(&["MEMBERS"], None), Some(id))
@@ -642,10 +670,10 @@ fn the_order_carries_the_code_its_webhooks_say_it_and_the_code_is_used_once_more
     );
 
     for topic in ["orders/create", "orders/paid"] {
-        let payload = crate::admin::webhooks::payload::payload(
+        let payload = lsf_app::admin::webhooks::payload::payload(
             topic,
             shop.get(&order).unwrap(),
-            &crate::admin::api::samples::ShopLookup(&shop),
+            &lsf_app::admin::api::samples::ShopLookup(&shop),
         )
         .unwrap();
         assert_eq!(
@@ -683,10 +711,10 @@ fn a_free_shipping_order_says_its_code_is_shipping() {
     );
     let result = checkout(&shop, &[(TEE, 1)], &entering(&["FREESHIP"], None), None);
     let order = place(&mut shop, &result, Some("buyer@example.com"));
-    let payload = crate::admin::webhooks::payload::payload(
+    let payload = lsf_app::admin::webhooks::payload::payload(
         "orders/create",
         shop.get(&order).unwrap(),
-        &crate::admin::api::samples::ShopLookup(&shop),
+        &lsf_app::admin::api::samples::ShopLookup(&shop),
     )
     .unwrap();
     assert_eq!(
@@ -714,10 +742,10 @@ fn uses(shop: &mut ShopState, code: &str) -> Value {
 /// The `discountCodes` of an order, and the `discount_codes` of its `orders/create`.
 fn order_codes(shop: &ShopState, order: &str) -> (Value, Value) {
     let record = shop.get(order).unwrap();
-    let payload = crate::admin::webhooks::payload::payload(
+    let payload = lsf_app::admin::webhooks::payload::payload(
         "orders/create",
         record,
-        &crate::admin::api::samples::ShopLookup(shop),
+        &lsf_app::admin::api::samples::ShopLookup(shop),
     )
     .unwrap();
     (
@@ -756,7 +784,7 @@ fn a_limited_code_two_checkouts_priced_before_either_completed_is_redeemed_once(
     // The second order, recorded after the first took the only use, is not placed.
     assert_eq!(
         try_place(&mut shop, &second, Some("second@example.com")),
-        Err(super::Refused {
+        Err(Refused {
             code: "ONCE".into(),
             reason: "it reached its usage limit: used 1 times of 1".into(),
         })
@@ -780,7 +808,7 @@ fn a_once_per_customer_code_two_checkouts_of_one_buyer_priced_is_redeemed_once()
     place(&mut shop, &first, Some("twice@example.com"));
     assert_eq!(
         try_place(&mut shop, &second, Some("TWICE@example.com")).map(|_| ()),
-        Err(super::Refused {
+        Err(Refused {
             code: "WELCOME".into(),
             reason: "it applies once per customer, and the buyer has used it".into(),
         })

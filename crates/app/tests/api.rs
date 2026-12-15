@@ -18,7 +18,10 @@ use support::receiver::Receiver;
 const SECRET: &str = "test-secret";
 const GRAPHQL: &str = "/admin/api/2026-10/graphql.json";
 
-fn options(app: Option<lsf_app::config::App>, app_url: Option<String>) -> AdminOptions {
+fn options(
+    app: Option<lsf_app::admin::app_config::AdminApp>,
+    app_url: Option<String>,
+) -> AdminOptions {
     AdminOptions {
         app,
         client_secret: SECRET.to_string(),

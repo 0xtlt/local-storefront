@@ -16,7 +16,7 @@ use support::json_of;
 
 const SECRET: &str = "test-secret";
 
-fn api_with(app: Option<lsf_app::config::App>, app_url: Option<&str>) -> AdminApi {
+fn api_with(app: Option<lsf_app::admin::app_config::AdminApp>, app_url: Option<&str>) -> AdminApi {
     AdminApi::new(
         &support::demo_store(),
         AdminOptions {

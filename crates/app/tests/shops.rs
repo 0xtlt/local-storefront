@@ -158,18 +158,20 @@ fn an_order_placed_in_the_checkout_is_an_order_of_the_shop() {
         ..Address::default()
     };
     let before: Vec<String> = state.keys("Order").map(str::to_string).collect();
+    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(&result);
+    let bridge_address = lsf_app::admin::checkout_bridge::Address::from(&address);
     let order = orders::record_placed_order(
         &mut state,
         &orders::PlacedOrder {
             id: Some("gid://shopify/Order/1004"),
             number: Some(1004),
             processed_at: "2026-05-01T09:30:00Z".parse().unwrap(),
-            result: &result,
+            result: &bridge_result,
             customer_id: Some(jane.id),
             company_location_id: None,
             email: Some(&jane.email),
             phone: None,
-            shipping_address: Some(&address),
+            shipping_address: Some(&bridge_address),
             note: Some("Gift wrap"),
             attributes: &[("gift".to_string(), "yes".to_string())],
             payment: Some("Credit card"),
@@ -250,7 +252,7 @@ fn an_order_placed_in_the_checkout_is_an_order_of_the_shop() {
             id: Some("gid://shopify/Order/1004"),
             number: Some(1004),
             processed_at: "2026-05-01T09:31:00Z".parse().unwrap(),
-            result: &result,
+            result: &bridge_result,
             customer_id: None,
             company_location_id: None,
             email: None,
@@ -275,7 +277,7 @@ fn an_order_placed_in_the_checkout_is_an_order_of_the_shop() {
             id: None,
             number: None,
             processed_at: "2026-05-01T09:32:00Z".parse().unwrap(),
-            result: &result,
+            result: &bridge_result,
             customer_id: None,
             company_location_id: None,
             email: None,
@@ -340,13 +342,14 @@ fn an_order_placed_for_a_company_location_counts_in_its_counters() {
         },
         ..Default::default()
     };
+    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(&result);
     let order = orders::record_placed_order(
         &mut state,
         &orders::PlacedOrder {
             id: None,
             number: None,
             processed_at: "2026-05-01T09:30:00Z".parse().unwrap(),
-            result: &result,
+            result: &bridge_result,
             customer_id: Some(buyer.id),
             company_location_id: Some(lyon.id),
             email: Some(&buyer.email),
@@ -433,13 +436,14 @@ fn a_guest_order_with_a_customer_s_email_is_that_customer_s() {
         ..Default::default()
     };
     let email = jane.email.to_uppercase();
+    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(&result);
     let order = orders::record_placed_order(
         &mut state,
         &orders::PlacedOrder {
             id: None,
             number: None,
             processed_at: "2026-05-01T09:30:00Z".parse().unwrap(),
-            result: &result,
+            result: &bridge_result,
             customer_id: None,
             company_location_id: None,
             email: Some(&email),
@@ -465,7 +469,7 @@ fn a_guest_order_with_a_customer_s_email_is_that_customer_s() {
             id: None,
             number: None,
             processed_at: "2026-05-01T09:31:00Z".parse().unwrap(),
-            result: &result,
+            result: &bridge_result,
             customer_id: None,
             company_location_id: None,
             email: Some("nobody@example.com"),

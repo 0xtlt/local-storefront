@@ -10,8 +10,7 @@
 //!   `ACTIVE` by its dates and the shop's clock, its `usageLimit` is above its
 //!   `asyncUsageCount`, the buyer is one of its `context` (all buyers, the listed customers, the
 //!   members of the listed segments), and has not placed an order with it when it
-//!   `appliesOncePerCustomer`. The checkout checks the rest against the cart
-//!   (`crate::checkout::pipeline`).
+//!   `appliesOncePerCustomer`. The checkout checks the rest against the cart.
 //! - [`redemptions`] checks again, as the order is recorded, that the buyer may still use the
 //!   discounts the checkout applied: another order may have taken the last use since the
 //!   checkout was priced. The order keeps which discount each of its codes came from
@@ -29,12 +28,12 @@
 use serde_json::Value;
 
 use super::discounts::{inner, status_at};
-use crate::admin::state::value::{self, str_field as text};
-use crate::admin::state::{ShopState, gid, gid_number, parse_gid};
-use crate::checkout::{
+use crate::admin::checkout_bridge::{
     CheckoutResult, CodeDiscountConfig, CodeDiscountEffect, CodeDiscountItems, CodeDiscountValue,
     MinimumRequirement,
 };
+use crate::admin::state::value::{self, str_field as text};
+use crate::admin::state::{ShopState, gid, gid_number, parse_gid};
 
 /// The key of the code discounts of Shopify's own types an order of the checkout was placed
 /// with: `[{"discount": <DiscountCodeNode GID>, "code": <its code>}]`. Shopify's
@@ -463,6 +462,3 @@ fn increment(record: &mut crate::admin::state::Record) {
         .unwrap_or(0);
     record.insert("asyncUsageCount".into(), Value::from(count + 1));
 }
-
-#[cfg(test)]
-mod tests;

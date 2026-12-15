@@ -17,7 +17,7 @@ fn api() -> AdminApi {
     AdminApi::new(
         &support::demo_store(),
         AdminOptions {
-            app: Some(app),
+            app: Some(app.into()),
             client_secret: "test-secret".to_string(),
             app_url: None,
             throttle: ThrottleSetting::Off,

@@ -37,7 +37,7 @@ impl TempDir {
         fs::write(path, content).unwrap();
     }
 
-    fn seed(&self, app: Option<&lsf_app::config::App>) -> ShopState {
+    fn seed(&self, app: Option<&lsf_app::admin::app_config::AdminApp>) -> ShopState {
         let (store, diagnostics) = load(
             &DataSource::Directory(self.0.clone()),
             &LoadOptions::default(),
@@ -553,7 +553,9 @@ name = "Gift wrap"
 capabilities.cart_to_order_copyable = true
 "#,
     );
-    let app = lsf_app::config::load(&app_dir.0).expect("load app config");
+    let app = lsf_app::admin::app_config::AdminApp::from(
+        &lsf_app::config::load(&app_dir.0).expect("load app config"),
+    );
     let mut shop = dir.seed(Some(&app));
 
     let order_defs = run(

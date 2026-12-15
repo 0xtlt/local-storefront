@@ -16,7 +16,7 @@ use indexmap::{IndexMap, IndexSet};
 use lsf_core::Store;
 use serde_json::{Map, Value};
 
-use crate::config::App;
+use crate::admin::app_config::AdminApp;
 
 /// A record: a JSON object in the shape of its GraphQL type, with its GID in `id` and its type in
 /// `__typename`.
@@ -469,7 +469,7 @@ impl ShopState {
     }
 
     /// A shop seeded from the store data and the app: see [`seed::seed`].
-    pub fn seeded(store: &Store, app: Option<&App>) -> ShopState {
+    pub fn seeded(store: &Store, app: Option<&AdminApp>) -> ShopState {
         seed::seed(store, app)
     }
 
@@ -1598,7 +1598,7 @@ pub struct Shops {
 
 impl Shops {
     /// The default shop, seeded from the store data and the app.
-    pub fn new(store: &Store, app: Option<&App>) -> Shops {
+    pub fn new(store: &Store, app: Option<&AdminApp>) -> Shops {
         let seed = ShopState::seeded(store, app);
         let mut shops = IndexMap::new();
         shops.insert(seed.domain().to_string(), seed.clone());
@@ -1699,7 +1699,7 @@ impl Shops {
 
     /// Seeds again from new store data (the data changed on disk), then resets every shop. The
     /// default shop follows `shop.permanent_domain` if it changed.
-    pub fn reseed(&mut self, store: &Store, app: Option<&App>) {
+    pub fn reseed(&mut self, store: &Store, app: Option<&AdminApp>) {
         let seed = ShopState::seeded(store, app);
         let old_default = self.seed.domain().to_string();
         if seed.domain() != old_default

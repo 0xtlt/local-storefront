@@ -1,4 +1,4 @@
-//! The extensions of the app that [`crate::config`] lists without reading (`App::other`): its web
+//! The extensions of the app that the checkout app loader lists without reading: its web
 //! pixel extension and its Flow triggers, read from their `shopify.extension.toml` as Shopify
 //! CLI deploys them.
 //!
@@ -50,7 +50,7 @@ pub fn reference_field(kind: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// The extensions of the app in `root`: every `extensions/*/shopify.extension.toml`. A file that
-/// does not parse is skipped ([`crate::config`] reports it when it loads the app).
+/// does not parse is skipped (the app loader reports it when it loads the app).
 pub fn read(root: &Path) -> Extensions {
     let mut extensions = Extensions::default();
     let Ok(entries) = std::fs::read_dir(root.join("extensions")) else {

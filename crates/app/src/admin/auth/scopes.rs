@@ -255,7 +255,7 @@ pub fn declared_scopes_in(file: &std::path::Path) -> Option<Vec<String>> {
 /// `shopify.app.toml`, else the first `shopify.app.*.toml`.
 pub fn app_config_file(app_root: &std::path::Path) -> Option<std::path::PathBuf> {
     let root = lsf_core::util::canonicalize(app_root).unwrap_or_else(|_| app_root.to_path_buf());
-    crate::config::resolve_config_file(app_root, &root, None)
+    crate::admin::app_config::resolve_config_file(app_root, &root, None)
         .ok()
         .flatten()
 }

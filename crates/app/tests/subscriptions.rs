@@ -223,17 +223,19 @@ fn a_subscription_is_bought_billed_skipped_paused_changed_and_cancelled() {
         zip: Some("97201".into()),
         ..Address::default()
     };
+    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(&result);
+    let bridge_address = lsf_app::admin::checkout_bridge::Address::from(&address);
     let recorded = api
         .record_order(&PlacedOrder {
             id: None,
             number: Some(1004),
             processed_at: "2026-01-15T12:00:00Z".parse().unwrap(),
-            result: &result,
+            result: &bridge_result,
             customer_id: Some(jane.id),
             company_location_id: None,
             email: Some(&jane.email),
             phone: None,
-            shipping_address: Some(&address),
+            shipping_address: Some(&bridge_address),
             note: None,
             attributes: &[],
             payment: Some("Credit card"),

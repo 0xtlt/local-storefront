@@ -607,8 +607,8 @@ fn the_queries_of_the_area_answer_without_defaults() {
         .as_str()
         .unwrap()
         .to_string();
-    let result = crate::checkout::CheckoutResult {
-        lines: vec![crate::checkout::ResultLine {
+    let result = crate::admin::checkout_bridge::CheckoutResult {
+        lines: vec![crate::admin::checkout_bridge::ResultLine {
             variant_id: crate::admin::state::parse_gid(&variant).unwrap().1,
             product_id: crate::admin::state::parse_gid(&product).unwrap().1,
             title: "Line".into(),
@@ -618,7 +618,7 @@ fn the_queries_of_the_area_answer_without_defaults() {
             total: 1000,
             ..Default::default()
         }],
-        cost: crate::checkout::Cost {
+        cost: crate::admin::checkout_bridge::Cost {
             subtotal: 1000,
             total: 1000,
             currency_code: "USD".into(),
