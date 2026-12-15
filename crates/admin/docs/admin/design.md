@@ -147,7 +147,7 @@ refuses a schema that names a type it lacks, so lsf's `possibleTypes` are the ob
 declare the interface. Everything else is Shopify's, which the tests check: graphql-js's
 `getIntrospectionQuery()` (descriptions, `specifiedByURL`, `isOneOf`, `isRepeatable`, input value
 deprecation) is compared with the dev-mcp introspection for a few types, and
-`LSF_ADMIN_INTROSPECTION=<file> cargo test -p lsf-app --test introspection` compares all 3699
+`LSF_ADMIN_INTROSPECTION=<file> cargo test -p lsf-admin --test introspection` compares all 3699
 (`node tools/admin/admin_schema.mjs --introspection <file>` writes the file).
 
 ### Parsing and validation
@@ -452,7 +452,7 @@ it is not what an app talks to unless it asks.
 3. For each difference the tool listed that reads differently from the records (a removed or
    renamed value, field or input field, a reshaped payload), an `Adapter` in
    `version/adapt.rs`, with a test. What a version only removes or only adds needs none.
-4. `cargo test -p lsf-app`: the payload test compares every builder with the examples of the
+4. `cargo test -p lsf-admin`: the payload test compares every builder with the examples of the
    version (keys and their order; values with the default version's examples, which the samples
    are made from), the introspection test with its fixture, the topics with its enum, and
    `ALL_SCOPES` with what its tables and topics name (add a scope it reports).
@@ -914,7 +914,7 @@ then truncates the events and the changes tracked for the store sync to their le
 savepoint, and puts back the event sequence, the revision and the clock: the shop is as it was,
 the order of every map included. **A panic** (a bug of lsf) is a failure too: `mutation::run`
 catches it, rolls back (`ShopState::rollback_unwound`, which also closes the savepoints the
-panic left open) and answers Shopify's internal error (`mutation::internal_error`: its message,
+panic left open) and answers Shopify's internal error (`mutation::internal_error_with_id`: its message,
 `extensions.code = "INTERNAL_SERVER_ERROR"`, a `requestId`, and the panic's message in
 `extensions.lsf.panic`). The resolver runs the mutation and what follows it
 (`markets::after_mutation`, `segments::follow`, `catalog::after_mutation`) within one more
@@ -2711,7 +2711,7 @@ yet), `overlay` (`written`: entities by section; `removed`: their keys), `built`
   to 0.06 ms, and a failure that changed a product and its 12 variants and created a product
   rolls back in 0.04 ms (1.2 ms when it also removed a variant: removing one of 198,000 records
   shifts the others, forward and back). `tests/mutation_cost.rs` measures it
-  (`cargo test --release -p lsf-app --test mutation_cost -- --ignored --nocapture`).
+  (`cargo test --release -p lsf-admin --test mutation_cost -- --ignored --nocapture`).
 - Seeding 3,000 products takes 1.7 to 3.4 s, at start and on each reseed, not on a mutation.
 
 ## Crate layout

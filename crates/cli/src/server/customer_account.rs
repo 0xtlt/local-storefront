@@ -332,13 +332,7 @@ fn account_language<'a>(
 /// same GID. `None` without the Admin API, or for an order it has no record of.
 fn admin_order_metafields(state: &ServerState, order: &str) -> Option<Metafields> {
     let admin = state.admin.as_ref()?;
-    admin
-        .api
-        .with_default_shop(|shop| {
-            shop.contains(order)
-                .then(|| lsf_admin::domains::content::metafields::of_owner(shop, order))
-        })
-        .flatten()
+    admin.api.owner_metafields(order)
 }
 
 /// Whether an extension of the state has a target of the customer account.

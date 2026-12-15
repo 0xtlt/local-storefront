@@ -357,16 +357,26 @@ impl Endpoint {
             } else {
                 let port_str = tail.strip_prefix(':')?;
                 if port_str.is_empty() {
+                    default_port
+                } else if port_str.bytes().all(|byte| byte.is_ascii_digit()) {
+                    port_str.parse::<u16>().ok()?
+                } else {
                     return None;
                 }
-                port_str.parse::<u16>().ok()?
             };
             (ipv6.to_ascii_lowercase(), port)
         } else if let Some((h, port_str)) = host_port.rsplit_once(':') {
-            if h.is_empty() || h.contains(':') || port_str.is_empty() {
+            if h.is_empty() || h.contains(':') {
                 return None;
             }
-            (h.to_ascii_lowercase(), port_str.parse::<u16>().ok()?)
+            let port = if port_str.is_empty() {
+                default_port
+            } else if port_str.bytes().all(|byte| byte.is_ascii_digit()) {
+                port_str.parse::<u16>().ok()?
+            } else {
+                return None;
+            };
+            (h.to_ascii_lowercase(), port)
         } else {
             if host_port.is_empty() {
                 return None;
@@ -1135,5 +1145,95 @@ mod tests {
         let pubsub = registry.list("s").last().unwrap().to_record();
         assert_eq!(pubsub["endpoint"]["pubSubProject"], "project");
         assert_eq!(pubsub["endpoint"]["pubSubTopic"], "topic");
+    }
+
+    #[test]
+    fn endpoint_of_parses_rfc3986_authorities_and_rejects_malformed_ones() {
+        let valid: &[(&str, &str, &str, u16, bool)] = &[
+            ("http://localhost/hook", "http", "localhost", 80, true),
+            ("http://localhost:/hook", "http", "localhost", 80, true),
+            (
+                "http://localhost:3000/hook",
+                "http",
+                "localhost",
+                3000,
+                true,
+            ),
+            (
+                "https://example.com:/hook",
+                "https",
+                "example.com",
+                443,
+                false,
+            ),
+            (
+                "https://EXAMPLE.COM:8443/a?b=1#c",
+                "https",
+                "example.com",
+                8443,
+                false,
+            ),
+            ("http://[::1]/", "http", "::1", 80, true),
+            ("http://[::1]:/", "http", "::1", 80, true),
+            ("http://[::1]:8080/hook", "http", "::1", 8080, true),
+            (
+                "https://[2001:db8::1]:/hook",
+                "https",
+                "2001:db8::1",
+                443,
+                false,
+            ),
+            (
+                "http://user:pass@localhost:3000/hook",
+                "http",
+                "localhost",
+                3000,
+                true,
+            ),
+            ("http://user@localhost:/hook", "http", "localhost", 80, true),
+            (
+                "http://app.localhost/hook",
+                "http",
+                "app.localhost",
+                80,
+                true,
+            ),
+            (
+                "http://127.0.0.1:4000/hook",
+                "http",
+                "127.0.0.1",
+                4000,
+                true,
+            ),
+        ];
+        for &(uri, scheme, host, port, loopback) in valid {
+            let parsed = Endpoint::of(uri).unwrap_or_else(|| panic!("expected Some for {uri}"));
+            assert_eq!(parsed.scheme, scheme, "{uri}");
+            assert_eq!(parsed.host, host, "{uri}");
+            assert_eq!(parsed.port, port, "{uri}");
+            assert_eq!(parsed.is_loopback(), loopback, "{uri}");
+        }
+
+        let invalid = [
+            "",
+            "/relative",
+            "ftp://localhost/hook",
+            "http:///hook",
+            "http://:3000/hook",
+            "http://[]/hook",
+            "http://[::1/hook",
+            "http://[::1]extra/hook",
+            "http://[::1]:abc/hook",
+            "http://[::1]:+80/hook",
+            "http://localhost:abc/hook",
+            "http://localhost:+80/hook",
+            "http://localhost:99999/hook",
+            "http://a:b:c/hook",
+            "http://local host/hook",
+            "http://localhost\\evil/hook",
+        ];
+        for uri in invalid {
+            assert_eq!(Endpoint::of(uri), None, "expected None for {uri}");
+        }
     }
 }

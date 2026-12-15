@@ -9,6 +9,7 @@ use lsf_core::Store;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::facade::{AdminError, ExecuteError, ExecuteResponse, OpAuth, OpContext, ShopView};
 use super::samples::{self, SampleError, ShopLookup};
 use super::sync::{StoreSync, Synced};
 use super::{HttpRequest, HttpResponse};
@@ -18,7 +19,7 @@ use crate::app_config::{
 };
 use crate::auth::oauth::{self, AppAuth};
 use crate::auth::scopes::{self, ALL_SCOPES};
-use crate::auth::tokens::{Grant, GrantSource, Revocation, TokenError, Tokens};
+use crate::auth::tokens::{AccessMode, Grant, GrantSource, Revocation, TokenError, Tokens};
 use crate::domains::app::pricing::Pricing;
 use crate::domains::platform::{self, access::AuthEffect};
 use crate::domains::{app as app_domain, orders};
@@ -80,7 +81,7 @@ pub struct Preview {
 }
 
 /// How the Admin API of a server is set up.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct AdminOptions {
     /// The app of `--app`: its client id, scopes, webhooks and redirect URLs. Without it, lsf's
     /// local client id, every scope, and no subscription.
@@ -104,6 +105,29 @@ pub struct AdminOptions {
     /// Read-only runtime holding the domain registry and per-version access tables (`None` uses
     /// [`AdminRuntime::shared`]).
     pub runtime: Option<Arc<AdminRuntime>>,
+    /// Whether [`AdminApi::handle`] serves `/__lsf/*` control routes (admin control, webhooks
+    /// control, session token/launch helpers, GraphiQL) and embedded `/admin` UI routes
+    /// (`/admin`, `/admin/apps/*`, `/admin/charges/*`). Defaults to `true` for the local `lsf`
+    /// server on loopback; embedders can set `false` to expose only standard Shopify protocol
+    /// endpoints.
+    pub control_routes: bool,
+}
+
+impl Default for AdminOptions {
+    fn default() -> AdminOptions {
+        AdminOptions {
+            app: None,
+            client_secret: String::new(),
+            app_url: None,
+            throttle: ThrottleSetting::default(),
+            delivery: DeliveryOptions::default(),
+            token_seed: None,
+            id_seed: None,
+            clock: None,
+            runtime: None,
+            control_routes: true,
+        }
+    }
 }
 
 /// A shop of the server, behind its own lock.
@@ -135,6 +159,15 @@ impl LiveShop {
             auth_pending: 0,
         }
     }
+}
+
+/// Internal output of [`AdminApi::execute_inner`], carrying extra HTTP audit metadata alongside
+/// the public [`ExecuteResponse`].
+struct ExecutedOperation {
+    response: ExecuteResponse,
+    grant: Option<Grant>,
+    elapsed: std::time::Duration,
+    app: Option<(String, String)>,
 }
 
 /// What a reseed dropped, for the server to say.
@@ -202,6 +235,9 @@ pub struct AdminApi {
     /// The origin lsf's admin opens the app's frame on, in place of the backend's: the proxy
     /// the server puts in front of it ([`AdminApi::set_frame_origin`]).
     frame_origin: RwLock<Option<String>>,
+    /// Whether [`AdminApi::handle`] serves `/__lsf/*` control routes and embedded `/admin` UI
+    /// routes.
+    control_routes: bool,
     /// Whether the app's backend talks to lsf ([`AdminApi::backend_watch`]).
     backend: Arc<super::BackendWatch>,
     /// What a test runs once at a point of a request ([`Hook`]).
@@ -292,6 +328,7 @@ impl AdminApi {
             id_seed,
             clock,
             runtime,
+            control_routes,
         } = options;
         let runtime = runtime.unwrap_or_else(AdminRuntime::shared);
         let explicit_clock = clock.is_some();
@@ -398,6 +435,7 @@ impl AdminApi {
             pricing: RwLock::new(PricingPlans::default()),
             event_snapshots: Mutex::new(HashMap::new()),
             frame_origin: RwLock::new(None),
+            control_routes,
             backend: Arc::default(),
             #[cfg(test)]
             test_hooks: Mutex::new(Default::default()),
@@ -417,6 +455,75 @@ impl AdminApi {
     /// Generates a new UUID v4 string from this instance's [`IdGen`].
     pub fn next_id(&self) -> String {
         self.ids.next_id()
+    }
+
+    /// Whether [`AdminApi::handle`] serves `/__lsf/*` control routes and embedded `/admin` UI
+    /// routes.
+    pub fn control_routes(&self) -> bool {
+        self.control_routes
+    }
+
+    /// Returns a read-only [`ShopView`] facade over `shop` (`None` targets the default shop).
+    ///
+    /// Never exposes internal mutable shop state and holds no lock across calls.
+    pub fn view(&self, shop: Option<&str>) -> Result<ShopView<'_>, AdminError> {
+        let domain = shop
+            .map(oauth::normalize_shop)
+            .unwrap_or_else(|| self.default_shop());
+        if !self.has_shop(&domain) {
+            return Err(AdminError::ShopNotFound(domain));
+        }
+        Ok(ShopView::new(self, domain))
+    }
+
+    /// Unified GraphQL execution for both HTTP handlers and in-process Rust callers.
+    pub fn execute(
+        &self,
+        ctx: &OpContext,
+        document: &str,
+        variables: Map<String, Value>,
+    ) -> Result<ExecuteResponse, ExecuteError> {
+        self.execute_operation(ctx, document, None, variables)
+    }
+
+    /// Like [`AdminApi::execute`], selecting a named operation from `document`.
+    pub fn execute_operation(
+        &self,
+        ctx: &OpContext,
+        document: &str,
+        operation_name: Option<&str>,
+        variables: Map<String, Value>,
+    ) -> Result<ExecuteResponse, ExecuteError> {
+        let query = Request {
+            query: document.to_string(),
+            variables,
+            operation_name: operation_name
+                .filter(|name| !name.is_empty())
+                .map(str::to_string),
+        };
+        self.execute_inner(ctx, &query, false, true)
+            .map(|executed| executed.response)
+    }
+
+    /// Executes a strictly read-only GraphQL query for [`ShopView::query`] and
+    /// [`ShopView::query_operation`]: rejects mutations and subscriptions and skips shop ticks,
+    /// source prefetching, and post-execution side effects.
+    pub(super) fn execute_read_only(
+        &self,
+        ctx: &OpContext,
+        document: &str,
+        operation_name: Option<&str>,
+        variables: Map<String, Value>,
+    ) -> Result<ExecuteResponse, ExecuteError> {
+        let query = Request {
+            query: document.to_string(),
+            variables,
+            operation_name: operation_name
+                .filter(|name| !name.is_empty())
+                .map(str::to_string),
+        };
+        self.execute_inner(ctx, &query, false, false)
+            .map(|executed| executed.response)
     }
 
     /// Starts background HTTP webhook delivery workers and returns a [`WebhookDispatcher`] guard
@@ -866,12 +973,14 @@ impl AdminApi {
             .collect()
     }
 
-    /// Reads the default shop.
+    /// Reads the default shop directly. Prefer [`AdminApi::view`] for read-only boundary access.
+    #[doc(hidden)]
     pub fn with_default_shop<T>(&self, read: impl FnOnce(&ShopState) -> T) -> Option<T> {
         self.with_shop(&self.default_shop(), read)
     }
 
-    /// Reads a shop.
+    /// Reads a shop directly. Prefer [`AdminApi::view`] for read-only boundary access.
+    #[doc(hidden)]
     pub fn with_shop<T>(&self, domain: &str, read: impl FnOnce(&ShopState) -> T) -> Option<T> {
         let shop = self.shop(domain)?;
         let live = lock(&shop);
@@ -880,6 +989,9 @@ impl AdminApi {
 
     /// Changes a shop, then delivers the webhooks of what it emitted, the payloads built from the
     /// shop as the change left it. A change of the default shop is counted for store sync.
+    ///
+    /// Prefer [`AdminApi::execute`] for GraphQL mutations.
+    #[doc(hidden)]
     pub fn change_shop<T>(
         &self,
         domain: &str,
@@ -984,6 +1096,64 @@ impl AdminApi {
         diagnostics: &lsf_core::diagnostics::Diagnostics,
     ) {
         self.sync.built(generation, took, diagnostics);
+    }
+
+    /// Records a change of a storefront cart in the default shop (`carts/create` or
+    /// `carts/update`).
+    pub fn record_cart(&self, cart: &crate::domains::checkouts::Cart<'_>) {
+        self.change_shop(&self.default_shop(), |state| {
+            crate::domains::checkouts::record_cart(state, cart);
+        });
+    }
+
+    /// Records a local checkout computation in the default shop (`checkouts/create` or
+    /// `checkouts/update`), returning the `AbandonedCheckout` GID when recorded.
+    pub fn record_checkout(
+        &self,
+        checkout: &crate::domains::checkouts::Checkout<'_>,
+    ) -> Option<String> {
+        self.change_shop(&self.default_shop(), |state| {
+            crate::domains::checkouts::record_checkout(state, checkout)
+        })
+        .flatten()
+    }
+
+    /// Marks the checkout of `cart_token` at `generation` completed in the default shop
+    /// (`checkouts/update`).
+    pub fn complete_checkout(&self, cart_token: &str, generation: u64) {
+        self.change_shop(&self.default_shop(), |state| {
+            crate::domains::checkouts::complete_checkout(state, cart_token, generation);
+        });
+    }
+
+    /// Active Shopify code discounts of the default shop eligible for `buyer`.
+    pub fn code_discounts(
+        &self,
+        buyer: &crate::domains::app::code_discounts::Buyer<'_>,
+    ) -> Vec<crate::checkout_bridge::CodeDiscountConfig> {
+        self.with_default_shop(|state| {
+            crate::domains::app::code_discounts::for_checkout(state, buyer)
+        })
+        .unwrap_or_default()
+    }
+
+    /// The metafields of `owner_gid` stored on the default shop, or `None` when the default shop
+    /// has no record for `owner_gid`.
+    pub fn owner_metafields(&self, owner_gid: &str) -> Option<lsf_core::store::Metafields> {
+        self.with_default_shop(|state| {
+            state
+                .contains(owner_gid)
+                .then(|| crate::domains::content::metafields::of_owner(state, owner_gid))
+        })
+        .flatten()
+    }
+
+    /// Byte length of a staged upload stored at `resource_url` in the default shop, if present.
+    pub fn staged_upload_len(&self, resource_url: &str) -> Option<usize> {
+        self.with_default_shop(|state| {
+            crate::domains::app::uploads::bytes(state, resource_url).map(|blob| blob.bytes.len())
+        })
+        .flatten()
     }
 
     /// Records an order placed in the local checkout in the default shop, and delivers its
@@ -1414,6 +1584,9 @@ impl AdminApi {
     /// | `/{partner_id}/api/{version}/graphql.json` | the Partner API (`crate::partner`) |
     pub fn handle(&self, request: &HttpRequest) -> Option<HttpResponse> {
         let path = request.path.as_str();
+        if !self.control_routes && (path == "/__lsf" || path.starts_with("/__lsf/")) {
+            return None;
+        }
         if let Some((partner_id, version)) = crate::partner::parse_path(path) {
             return Some(super::partner::handle(self, request, partner_id, version));
         }
@@ -1527,7 +1700,9 @@ impl AdminApi {
         if path.starts_with("/admin/") && path.trim_end_matches('/').ends_with(".json") {
             return Some(self.rest_not_simulated(path));
         }
-        if let Some(response) = super::embedded::handle(self, request) {
+        if self.control_routes
+            && let Some(response) = super::embedded::handle(self, request)
+        {
             return Some(response);
         }
         let trimmed = path.trim_end_matches('/');
@@ -1606,7 +1781,7 @@ impl AdminApi {
     }
 
     /// `POST /admin/api/<version>/graphql.json`, in `version`: its schema, its access scopes, its
-    /// search filters, its adapters.
+    /// search filters, its adapters. Thin HTTP adapter over [`AdminApi::execute_inner`].
     fn graphql(&self, request: &HttpRequest, version: ApiVersion) -> HttpResponse {
         let method = request.method.to_ascii_uppercase();
         if method != "POST" && method != "GET" {
@@ -1637,10 +1812,9 @@ impl AdminApi {
             )
             .header("x-lsf-reason", reason)
         };
-        let first = match self.grant_of(request) {
-            Ok(grant) => grant,
-            Err(reason) => return unauthorized(reason),
-        };
+        if let Err(reason) = self.grant_of(request) {
+            return unauthorized(reason);
+        }
         let query = match graphql_request(request) {
             Ok(query) => query,
             Err(reason) => {
@@ -1655,140 +1829,329 @@ impl AdminApi {
                     .header("x-lsf-reason", reason);
             }
         };
-        // The URLs its mutations read, fetched now: no shop is locked while they download.
-        let access = self.runtime.access_table(version);
-        let may_run = |field: &str| {
-            access
-                .required_access_ref(crate::auth::scopes::Root::Mutation, field)
-                .is_none_or(|required| first.allows(required))
+        let token = request
+            .header("x-shopify-access-token")
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        let ctx = OpContext {
+            shop: None,
+            version: Some(version),
+            auth: OpAuth::Token(token),
+            origin: Some(origin_of(request)),
+            cause: None,
+            throttle: true,
+            cost_debug: request
+                .header("shopify-graphql-cost-debug")
+                .is_some_and(|flag| flag.trim() == "1"),
         };
-        let fetched = crate::sources::prefetch(
-            &crate::sources::urls(&query, &may_run),
-            self.fetch,
-            &self.stubs,
-        );
-        let ((grant, generation), shop) = match self.authorized(request) {
-            Ok(authorized) => authorized,
-            Err(reason) => return unauthorized(reason),
-        };
-        let live = lock(&shop);
-        // The token as of the last change of what the shop's tokens grant: one that moved since
-        // it was looked up (an uninstall, a revoke, a reset that ran while this request waited
-        // on the shop) is looked up again, which may now refuse it or narrow its scopes.
-        let (grant, mut live) = if live.auth_generation == generation && live.auth_pending == 0 {
-            (grant, live)
-        } else {
-            drop(live);
-            match self.authorized_again(request, &shop) {
-                Ok(authorized) => authorized,
-                Err(reason) => return unauthorized(reason),
+        let executed = match self.execute_inner(&ctx, &query, true, true) {
+            Ok(executed) => executed,
+            Err(ExecuteError::Unauthorized(reason)) => return unauthorized(reason),
+            Err(ExecuteError::ShopNotFound(domain)) => {
+                return unauthorized(format!("the shop {domain} of this token is gone"));
+            }
+            Err(ExecuteError::UnsupportedVersion(version)) => {
+                return self.api_headers(
+                    HttpResponse::json(404, &self.versions.refusal(version.name())),
+                    version,
+                );
+            }
+            Err(ExecuteError::MutationNotAllowed) => {
+                return self.api_headers(
+                    HttpResponse::json(500, &json!({ "errors": "Internal Server Error" })),
+                    version,
+                );
             }
         };
-        let key = throttle::key(&grant.shop, &grant.client_id);
-        self.prepare_events(&live.state);
+        if let Some(grant) = &executed.grant {
+            super::audit::record(
+                self,
+                request,
+                grant,
+                &query,
+                &executed.response.body,
+                version,
+                executed.elapsed,
+                executed.app,
+            );
+        }
+        self.api_headers(HttpResponse::json(200, &executed.response.body), version)
+    }
+
+    /// Single GraphQL execution spine shared between HTTP (`AdminApi::graphql`) and in-process
+    /// callers (`AdminApi::execute` / `AdminApi::execute_operation` / `ShopView::query`).
+    fn execute_inner(
+        &self,
+        ctx: &OpContext,
+        query: &Request,
+        capture_audit: bool,
+        allow_mutation: bool,
+    ) -> Result<ExecutedOperation, ExecuteError> {
+        let version = ctx.version.unwrap_or_else(|| self.versions.primary());
+        if !self.versions.serves(version) {
+            return Err(ExecuteError::UnsupportedVersion(version));
+        }
+        if !allow_mutation && let Ok(parsed) = crate::graphql::parse::parse(&query.query) {
+            let ops: Vec<_> = parsed.operations().collect();
+            let op_name = query
+                .operation_name
+                .as_deref()
+                .filter(|name| !name.is_empty());
+            let selected = match (op_name, ops.as_slice()) {
+                (None, [only]) => Some(*only),
+                (name, _) => ops.iter().copied().find(|op| op.name == name),
+            };
+            if let Some(op) = selected
+                && op.kind != crate::graphql::OperationKind::Query
+            {
+                return Err(ExecuteError::MutationNotAllowed);
+            }
+        }
+        let expected_shop = ctx.shop.as_deref().map(oauth::normalize_shop);
+        let initial_grant = match &ctx.auth {
+            OpAuth::Token(token) => {
+                let grant = self
+                    .grant_of_token(token)
+                    .map_err(ExecuteError::Unauthorized)?;
+                if let Some(expected) = &expected_shop
+                    && grant.shop != *expected
+                {
+                    return Err(ExecuteError::Unauthorized(format!(
+                        "this access token is for {}, not {expected}",
+                        grant.shop
+                    )));
+                }
+                Some(grant)
+            }
+            OpAuth::Scopes(scopes) => {
+                let domain = expected_shop.clone().unwrap_or_else(|| self.default_shop());
+                if self.shop(&domain).is_none() {
+                    return Err(ExecuteError::ShopNotFound(domain));
+                }
+                Some(Grant {
+                    shop: domain,
+                    client_id: self.auth.client_id.clone(),
+                    scopes: scopes.clone(),
+                    mode: AccessMode::Offline,
+                    user: None,
+                    issued_at: self.clock.now(),
+                    expires_at: None,
+                    source: GrantSource::Install,
+                })
+            }
+            OpAuth::AllScopes => {
+                let domain = expected_shop.clone().unwrap_or_else(|| self.default_shop());
+                if self.shop(&domain).is_none() {
+                    return Err(ExecuteError::ShopNotFound(domain));
+                }
+                None
+            }
+        };
+        // The URLs its mutations read, fetched now: no shop is locked while they download.
+        let fetched = if allow_mutation {
+            let access = self.runtime.access_table(version);
+            let may_run = |field: &str| match &initial_grant {
+                Some(grant) => access
+                    .required_access_ref(crate::auth::scopes::Root::Mutation, field)
+                    .is_none_or(|required| grant.allows(required)),
+                None => true,
+            };
+            crate::sources::prefetch(
+                &crate::sources::urls(query, &may_run),
+                self.fetch,
+                &self.stubs,
+            )
+        } else {
+            crate::sources::Fetched::default()
+        };
+        let (shop, generation_token) = match &ctx.auth {
+            OpAuth::Token(token) => {
+                let ((grant, generation), shop) = self
+                    .authorized_token(token, expected_shop.as_deref())
+                    .map_err(ExecuteError::Unauthorized)?;
+                (shop, Some((token.as_str(), grant, generation)))
+            }
+            OpAuth::Scopes(_) | OpAuth::AllScopes => {
+                let domain = initial_grant
+                    .as_ref()
+                    .map(|grant| grant.shop.clone())
+                    .or(expected_shop.clone())
+                    .unwrap_or_else(|| self.default_shop());
+                let shop = self
+                    .shop(&domain)
+                    .ok_or(ExecuteError::ShopNotFound(domain))?;
+                (shop, None)
+            }
+        };
+        let (grant, mut live) = match generation_token {
+            Some((token, grant, generation)) => {
+                let live = lock(&shop);
+                // The token as of the last change of what the shop's tokens grant: one that moved
+                // since it was looked up (an uninstall, a revoke, a reset that ran while this
+                // request waited on the shop) is looked up again, which may now refuse it or
+                // narrow its scopes.
+                if live.auth_generation == generation && live.auth_pending == 0 {
+                    (Some(grant), live)
+                } else {
+                    drop(live);
+                    let (grant, live) = self
+                        .authorized_token_again(token, expected_shop.as_deref(), &shop)
+                        .map_err(ExecuteError::Unauthorized)?;
+                    (Some(grant), live)
+                }
+            }
+            None => loop {
+                let live = lock(&shop);
+                if live.auth_pending == 0 {
+                    break (initial_grant, live);
+                }
+                drop(live);
+                std::thread::yield_now();
+            },
+        };
+        let domain = live.state.domain().to_string();
+        let client_id = grant
+            .as_ref()
+            .map_or(self.auth.client_id.as_str(), |grant| {
+                grant.client_id.as_str()
+            });
+        let key = throttle::key(&domain, client_id);
         let before = (live.state.revision(), live.state.clock());
-        // What the shop's clock passed since the last request (a payment schedule that came due,
-        // a data erasure ten days old, a scheduled listing): a change like the request's own.
-        self.tick(&mut live.state);
-        let origin = origin_of(request);
+        if allow_mutation {
+            self.prepare_events(&live.state);
+            // What the shop's clock passed since the last request (a payment schedule that came
+            // due, a data erasure ten days old, a scheduled listing): a change like the request's
+            // own.
+            self.tick(&mut live.state);
+        }
+        let origin = ctx
+            .origin
+            .as_deref()
+            .unwrap_or(crate::resolve::DEFAULT_ORIGIN);
         let mut resolver = ShopResolver::with_runtime(&mut live.state, &self.runtime)
             .with_version(version)
-            .with_grant(&grant)
             .with_webhooks(&self.webhooks)
-            .with_origin(&origin)
+            .with_origin(origin)
             .with_fetched(&fetched)
             .with_billing(self.billing());
-        let bucket = Bucket {
+        if let Some(grant) = &grant {
+            resolver = resolver.with_grant(grant);
+        }
+        let bucket = ctx.throttle.then_some(Bucket {
             throttle: &self.throttle,
             key: &key,
-        };
+        });
         let started = std::time::Instant::now();
-        let mut response = graphql::run(version.schema(), &mut resolver, &query, Some(bucket));
-        if request
-            .header("shopify-graphql-cost-debug")
-            .is_some_and(|flag| flag.trim() == "1")
-        {
-            graphql::add_cost_fields(version.schema(), &query, &mut response);
+        let mut response = graphql::run(version.schema(), &mut resolver, query, bucket);
+        if ctx.cost_debug {
+            graphql::add_cost_fields(version.schema(), query, &mut response);
         }
         response.extensions.extend(resolver.extensions());
-        self.count_change(&live, before);
-        let events = live.state.take_events();
-        let effects = platform::access::effects(&events);
-        if !effects.is_empty() {
-            // Applied to the tokens once the shop is unlocked: no request runs on the shop
-            // until they are.
-            live.auth_generation += 1;
-            live.auth_pending += 1;
-        }
-        if !events.is_empty() {
-            live.changed = true;
-            // Built now from the shop as the request left it, queued for the worker: nothing
-            // waits on the backend while the shop is locked.
-            self.emit(&mut live.state, &events);
-        }
-        let app = live.state.all("App").next().map(|app| {
-            let text = |field: &str| {
-                app.get(field)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string()
-            };
-            (text("id"), text("title"))
-        });
+        let effects = if allow_mutation {
+            self.count_change(&live, before);
+            let events = live.state.take_events();
+            let effects = platform::access::effects(&events);
+            if !effects.is_empty() {
+                // Applied to the tokens once the shop is unlocked: no request runs on the shop
+                // until they are.
+                live.auth_generation += 1;
+                live.auth_pending += 1;
+            }
+            if !events.is_empty() {
+                live.changed = true;
+                // Built now from the shop as the request left it, queued for the worker: nothing
+                // waits on the backend while the shop is locked.
+                self.emit(&mut live.state, &events);
+            }
+            effects
+        } else {
+            Vec::new()
+        };
+        let app = if capture_audit {
+            live.state.all("App").next().map(|app| {
+                let text = |field: &str| {
+                    app.get(field)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                (text("id"), text("title"))
+            })
+        } else {
+            None
+        };
         drop(live);
         // What the request changed of the tokens, now that the shop is unlocked (the tokens
         // come first in the order of the locks), before the backend hears the answer.
         if !effects.is_empty() {
             #[cfg(test)]
             self.hook(Hook::Unlocked);
-            self.apply_auth_effects(&grant.shop, &effects);
+            self.apply_auth_effects(&domain, &effects);
             let mut live = lock(&shop);
             live.auth_pending -= 1;
             live.auth_generation += 1;
         }
-        let answer = response.to_json();
-        super::audit::record(
-            self,
-            request,
-            &grant,
-            &query,
-            &answer,
-            version,
-            started.elapsed(),
+        let elapsed = started.elapsed();
+        let body = response.to_json();
+        Ok(ExecutedOperation {
+            response: ExecuteResponse {
+                body,
+                api_version: version,
+            },
+            grant,
+            elapsed,
             app,
-        );
-        self.api_headers(HttpResponse::json(200, &answer), version)
+        })
     }
 
-    /// What the request's token grants, the shop it is for, and the shop's auth generation it
-    /// was looked up at: read first, once no change of the tokens is pending, so that every
-    /// change counted by then is in what the lookup finds.
+    /// What a token grants, the shop it is for, and the shop's auth generation it was looked up
+    /// at: read first, once no change of the tokens is pending, so that every change counted by
+    /// then is in what the lookup finds.
     #[allow(clippy::type_complexity)]
-    fn authorized(
+    fn authorized_token(
         &self,
-        request: &HttpRequest,
+        token: &str,
+        expected_shop: Option<&str>,
     ) -> Result<((Grant, u64), Arc<Mutex<LiveShop>>), String> {
-        let grant = self.grant_of(request)?;
+        let grant = self.grant_of_token(token)?;
+        if let Some(expected) = expected_shop
+            && grant.shop != expected
+        {
+            return Err(format!(
+                "this access token is for {}, not {expected}",
+                grant.shop
+            ));
+        }
         let shop = self
             .shop(&grant.shop)
             .ok_or_else(|| format!("the shop {} of this token is gone", grant.shop))?;
         let generation = Self::settled_generation(&shop);
-        let grant = self.grant_of(request)?;
+        let grant = self.grant_of_token(token)?;
         #[cfg(test)]
         self.hook(Hook::LookedUp);
         Ok(((grant, generation), shop))
     }
 
-    /// [`AdminApi::authorized`] again, until the token is looked up at the generation the shop
-    /// has once it is locked: the grant, and the locked shop.
-    fn authorized_again<'s>(
+    /// [`AdminApi::authorized_token`] again, until the token is looked up at the generation the
+    /// shop has once it is locked: the grant, and the locked shop.
+    fn authorized_token_again<'s>(
         &self,
-        request: &HttpRequest,
+        token: &str,
+        expected_shop: Option<&str>,
         shop: &'s Arc<Mutex<LiveShop>>,
     ) -> Result<(Grant, MutexGuard<'s, LiveShop>), String> {
         loop {
             let generation = Self::settled_generation(shop);
-            let grant = self.grant_of(request)?;
+            let grant = self.grant_of_token(token)?;
+            if let Some(expected) = expected_shop
+                && grant.shop != expected
+            {
+                return Err(format!(
+                    "this access token is for {}, not {expected}",
+                    grant.shop
+                ));
+            }
             let live = lock(shop);
             if live.auth_generation == generation && live.auth_pending == 0 {
                 return Ok((grant, live));
@@ -1835,13 +2198,22 @@ impl AdminApi {
 
     /// What the request's `X-Shopify-Access-Token` grants, or why it grants nothing.
     fn grant_of(&self, request: &HttpRequest) -> Result<Grant, String> {
-        let Some(token) = request
+        let token = request
             .header("x-shopify-access-token")
             .map(str::trim)
-            .filter(|token| !token.is_empty())
-        else {
-            return Err("no X-Shopify-Access-Token header: send the token the server printed when it started".to_string());
-        };
+            .unwrap_or_default();
+        self.grant_of_token(token)
+    }
+
+    /// What `token` grants, or why it grants nothing.
+    fn grant_of_token(&self, token: &str) -> Result<Grant, String> {
+        let token = token.trim();
+        if token.is_empty() {
+            return Err(
+                "no X-Shopify-Access-Token header: send the token the server printed when it started"
+                    .to_string(),
+            );
+        }
         let mut tokens = lock(&self.tokens);
         let now = self.clock.now();
         // A token of an earlier run of lsf, which the backend kept.

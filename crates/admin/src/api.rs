@@ -9,6 +9,7 @@ mod app;
 mod audit;
 mod backend;
 mod embedded;
+mod facade;
 mod partner;
 mod pricing;
 pub mod samples;
@@ -26,6 +27,7 @@ pub use crate::webhooks::IdGen;
 pub use crate::webhooks::WebhookDispatcher;
 pub use admin::{AdminApi, AdminOptions, INVALID_TOKEN, Preview, Reseeded, ThrottleSetting};
 pub use backend::BackendWatch;
+pub use facade::{AdminError, ExecuteError, ExecuteResponse, OpAuth, OpCause, OpContext, ShopView};
 pub use sync::Synced;
 
 /// A request, as `lsf` decoded it.

@@ -3,7 +3,7 @@
 //! rollback on the state, timed.
 //!
 //! Ignored by default (seeding the store takes seconds); run it in release:
-//! `cargo test --release -p lsf-app --test mutation_cost -- --ignored --nocapture`.
+//! `cargo test --release -p lsf-admin --test mutation_cost -- --ignored --nocapture`.
 
 use std::time::{Duration, Instant};
 

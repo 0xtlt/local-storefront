@@ -12061,14 +12061,14 @@ fn placing_the_order_completes_the_checkout() {
     let reply = post(&state, &format!("{path}/complete"), json!({}), "completed");
     assert_eq!(reply.status, 200, "{}", text(&reply));
     let admin = state.admin.as_ref().unwrap();
-    let completed = admin
+    let completed: Vec<_> = admin
         .api
-        .with_default_shop(|shop| {
-            shop.all("AbandonedCheckout")
-                .map(|checkout| checkout["completedAt"].clone())
-                .collect::<Vec<_>>()
-        })
-        .unwrap();
+        .view(None)
+        .unwrap()
+        .list("AbandonedCheckout")
+        .into_iter()
+        .map(|checkout| checkout["completedAt"].clone())
+        .collect();
     assert_eq!(completed.len(), 1);
     assert!(completed[0].is_string(), "{completed:?}");
     admin_request(&state, "POST", "/__lsf/admin/clock", r#"{"advance": "1h"}"#);
@@ -12121,12 +12121,7 @@ fn a_b2b_checkout_a_payment_customization_reviews_is_a_draft_order_not_an_order(
     );
     assert_eq!(installed.status, 200, "{}", text(&installed));
     let admin = state.admin.as_ref().unwrap();
-    let count = |kind: &str| {
-        admin
-            .api
-            .with_default_shop(|shop| shop.all(kind).count())
-            .unwrap()
-    };
+    let count = |kind: &str| admin.api.view(None).unwrap().count(kind);
     let (orders, drafts) = (count("Order"), count("DraftOrder"));
 
     // A B2B buyer: the checkout is submitted as a draft.
@@ -12161,8 +12156,9 @@ fn a_b2b_checkout_a_payment_customization_reviews_is_a_draft_order_not_an_order(
     assert_eq!(count("DraftOrder"), drafts + 1);
     let recorded = admin
         .api
-        .with_default_shop(|shop| shop.get(draft).cloned())
+        .view(None)
         .unwrap()
+        .get(draft)
         .expect("the draft is the Admin API's");
     assert_eq!(recorded["status"], "OPEN", "{recorded:?}");
     assert_eq!(recorded["email"], "buyer@example.com", "{recorded:?}");
@@ -12242,10 +12238,7 @@ async fn a_body_over_the_limit_is_refused_and_an_upload_takes_more() {
         .as_ref()
         .unwrap()
         .api
-        .with_default_shop(|shop| {
-            lsf_admin::domains::app::uploads::bytes(shop, &resource).map(|blob| blob.bytes.len())
-        })
-        .flatten();
+        .staged_upload_len(&resource);
     assert_eq!(stored, Some(size), "every byte is stored");
 
     // Elsewhere, 32 MiB at most: refused, not read as nothing.
