@@ -3,6 +3,45 @@
 What changed in each version of `lsf`, for someone who uses it. The section of a version is
 what its [GitHub release](https://github.com/0xtlt/local-storefront/releases) says.
 
+## 0.4.0 - 2026-12-15
+
+Embeddable Rust crates for Liquid rendering, store data, storefront themes, and the local Shopify
+Admin API, published as four standalone crates (`lsf-liquid`, `lsf-core`, `lsf-theme`, and
+`lsf-admin`) alongside the `lsf` CLI (#369, #370, #371, #372, #373, #374, #375, #377, #378, #379).
+
+### Added
+
+- **Standalone `lsf-admin` crate for embedding the local Shopify Admin API** (#371, #373, #374,
+  #375, #377, #378). Extracted the Admin API into `crates/admin` with zero `wasmtime`, `oxc`, or
+  git dependencies, optional `network` and `embedded-ui` Cargo features, zero mutable global
+  state, and zero background threads spawned at construction (`AdminApi::new()`).
+  - **Unified execution and read-only inspection** (#375): `AdminApi::execute()` and
+    `AdminApi::execute_operation()` share the same execution spine as HTTP requests, `ShopView`
+    provides owned read-only snapshots and read-only GraphQL queries without exposing `ShopState`,
+    and `AdminOptions.control_routes` toggles `/__lsf/*` and embedded `/admin` routes.
+  - **Post-commit event log and cascade protection** (#377): strictly monotonic `AdminEvent`
+    sequences with structured `before`/`after`/`changedFields` deltas, bounded ring-buffer storage
+    with `AdminApi::subscribe()`, `AdminApi::events_since()`, and `GET /__lsf/admin/events`,
+    reactive cascade depth/event limits (`8` / `256` / `10_000` defaults) with savepoint rollback,
+    FIFO strict-order dispatch unifying webhooks and `StoreSync`, and `flow/trigger_received`
+    events from `flowTriggerReceive`.
+  - **Embedder clock, fixture, and reset helpers** (#378): `now()`, `set_clock()`,
+    `advance_clock()`, and `tick()` returning `TickReport` (preserving per-shop clock isolation
+    under the default live system clock), atomic silent `load_fixture()` preserving exact GIDs and
+    timestamps while advancing ID counters, and `reset()` restoring seeded state and initial clock
+    while keeping `EventLog` sequences monotonic.
+- **Ergonomic public facades for `lsf-liquid`, `lsf-core`, and `lsf-theme`** (#370, #372).
+  - `lsf-liquid`: one-shot `lsf_liquid::render()`, `Environment::standard_arc()`,
+    `ContextBuilder::assign_json()` / `assigns()`, portable atomic clock CAS, and crate doctests.
+  - `lsf-core`: `DataSource::Json` / `DataSource::Empty`, `Store::demo()` / `from_dir()` /
+    `from_json()`, root re-exports, shared `lsf_core::util::plain_text`, and crate doctests.
+  - `lsf-theme`: `Theme::from_dir()`, `Request::from_path()`, `Renderer::render_path()`,
+    `LoadOptions::for_theme()`, runnable crate doctests, and an optional `image-cdn` feature so
+    HTML-only embedders skip `libwebp-sys` and AVIF/rayon dependencies.
+- **Crates.io packaging and MIT license** (#369, #379). Added the root MIT `LICENSE`, crate-level
+  READMEs, `docs.rs` metadata, and trimmed `.crate` archives (2.65 MiB for `lsf-admin`) for
+  publishing `lsf-liquid`, `lsf-core`, `lsf-theme`, and `lsf-admin` at `0.4.0`.
+
 ## 0.3.3 - 2026-12-09
 
 Shopify `2027-01` Release Candidate support across the Admin API, Partner API, Function APIs,
