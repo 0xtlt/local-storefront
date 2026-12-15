@@ -25,10 +25,11 @@
 use chrono::{DateTime, Datelike, Duration, Utc};
 use serde_json::{Value, json};
 
+use super::facade::AdminError;
 use super::{AdminApi, HttpRequest, HttpResponse};
 use crate::domains::orders;
 use crate::outbox::{self, Channel};
-use crate::state::{Clock, ShopState, value};
+use crate::state::{ShopState, value};
 
 /// The answer to a request of these endpoints, `None` for another path.
 pub(super) fn handle(api: &AdminApi, request: &HttpRequest, path: &str) -> Option<HttpResponse> {
@@ -48,38 +49,32 @@ pub(super) fn handle(api: &AdminApi, request: &HttpRequest, path: &str) -> Optio
     let no_shop = || HttpResponse::error(404, format!("there is no shop {shop}"));
     Some(match (area, method.as_str()) {
         ("clock", "GET") => api
-            .change_shop(&shop, |state| clock_json(state))
+            .with_shop(&shop, clock_json)
             .map_or_else(no_shop, |answer| HttpResponse::json(200, &answer)),
         ("clock", "POST") => {
-            let target = match target_time(&body) {
-                Ok(target) => target,
+            let action = match target_time(&body) {
+                Ok(action) => action,
                 Err(error) => return Some(HttpResponse::error(422, error)),
             };
-            let moved = api.change_shop(&shop, |state| {
-                let now = target(state.now()).ok_or_else(|| {
-                    "the clock cannot move that far: it stays between the years 1 and 9999"
-                        .to_string()
-                })?;
-                state.set_clock(Clock::Frozen(now));
-                let ticked = api.tick(state);
-                let erased: Vec<&Value> = ticked
-                    .erased
-                    .iter()
-                    .filter_map(|customer| customer.get("id"))
-                    .collect();
-                let mut answer = clock_json(state);
-                answer["ok"] = json!(true);
-                answer["erased"] = json!(erased);
-                answer["deletedCheckouts"] = json!(ticked.deleted_checkouts);
-                Ok::<_, String>(answer)
-            });
-            let answer = match moved {
-                None => return Some(no_shop()),
-                Some(Err(error)) => {
+            let report = match action {
+                ClockAction::Set(at) => api.set_clock(Some(&shop), at),
+                ClockAction::Advance(by) => api.advance_clock(Some(&shop), by),
+            };
+            let report = match report {
+                Ok(report) => report,
+                Err(AdminError::ShopNotFound(_)) => return Some(no_shop()),
+                Err(AdminError::InvalidClock(error) | AdminError::InvalidFixture(error)) => {
                     return Some(HttpResponse::error(422, error));
                 }
-                Some(Ok(answer)) => answer,
             };
+            let answer = json!({
+                "ok": true,
+                "shop": shop,
+                "now": value::date_time(report.now),
+                "frozen": true,
+                "erased": report.erased_customer_ids,
+                "deletedCheckouts": report.deleted_checkouts,
+            });
             HttpResponse::json(200, &answer)
         }
         ("outbox" | "emails", "GET" | "DELETE") => {
@@ -286,11 +281,25 @@ fn clock_json(state: &ShopState) -> Value {
     })
 }
 
-/// The time a `POST /__lsf/admin/clock` body asks for, from the shop's time now: `None` when it
-/// is past what a date and time can say (RFC 3339: the years 1 to 9999).
-type Target = Box<dyn Fn(DateTime<Utc>) -> Option<DateTime<Utc>>>;
+/// The time change a `POST /__lsf/admin/clock` body asks for.
+enum ClockAction {
+    Set(DateTime<Utc>),
+    Advance(Duration),
+}
 
-fn target_time(body: &Value) -> Result<Target, String> {
+impl ClockAction {
+    #[cfg(test)]
+    fn apply(self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        match self {
+            ClockAction::Set(at) => (1..=9999).contains(&at.year()).then_some(at),
+            ClockAction::Advance(by) => now
+                .checked_add_signed(by)
+                .filter(|at| (1..=9999).contains(&at.year())),
+        }
+    }
+}
+
+fn target_time(body: &Value) -> Result<ClockAction, String> {
     // `now`, or `at`: the instant to move the clock to.
     if let Some(now) = body
         .get("now")
@@ -299,7 +308,12 @@ fn target_time(body: &Value) -> Result<Target, String> {
     {
         let at = value::parse_date_time(now)
             .ok_or_else(|| format!("`now` is not an RFC 3339 date and time: {now}"))?;
-        return Ok(Box::new(move |_| Some(at)));
+        if !(1..=9999).contains(&at.year()) {
+            return Err(
+                "the clock cannot move that far: it stays between the years 1 and 9999".to_string(),
+            );
+        }
+        return Ok(ClockAction::Set(at));
     }
     let advance = match body.get("advance") {
         Some(Value::Number(seconds)) => seconds
@@ -316,10 +330,7 @@ fn target_time(body: &Value) -> Result<Target, String> {
             );
         }
     };
-    Ok(Box::new(move |now| {
-        now.checked_add_signed(advance)
-            .filter(|at| (1..=9999).contains(&at.year()))
-    }))
+    Ok(ClockAction::Advance(advance))
 }
 
 /// `"30d"`, `"12h"`, `"15m"`, `"45s"`, `"90"` (seconds). `None` for another unit, or for more
@@ -365,11 +376,11 @@ mod tests {
             json!({"advance": i64::MAX}),
             json!({"advance": "-800000d"}),
         ] {
-            if let Ok(target) = target_time(&body) {
-                assert_eq!(target(now), None, "{body}");
+            if let Ok(action) = target_time(&body) {
+                assert_eq!(action.apply(now), None, "{body}");
             }
         }
-        let target = target_time(&json!({"advance": "1d"})).unwrap();
-        assert_eq!(target(now), Some(now + Duration::days(1)));
+        let action = target_time(&json!({"advance": "1d"})).unwrap();
+        assert_eq!(action.apply(now), Some(now + Duration::days(1)));
     }
 }

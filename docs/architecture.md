@@ -127,7 +127,9 @@ The standalone `lsf-admin` crate (`crates/admin`, re-exported as `lsf_app::admin
 GraphQL Admin API of a shop seeded from the store data, in the versions of `lsf_admin::version`
 (their schemas in `crates/admin/schemas/admin/`), the OAuth endpoints, the webhooks of the app,
 and the sync that writes what the backend changed back into the store data, without depending on
-`wasmtime` or `oxc`. Its design, and what each module owns, are in
+`wasmtime` or `oxc`. Rust embedders can drive `AdminApi` directly in process (`execute`, `view`,
+`subscribe`, `events_since`, `tick`, `load_fixture`, `reset`) with optional `network` and
+`embedded-ui` features. Its design, and what each module owns, are in
 `crates/admin/docs/admin/design.md`.
 
 Tests: the unit tests, and `tests/` against the fixture apps (`tests/fixtures/app`: Rust

@@ -4,12 +4,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
+use chrono::{DateTime, Datelike, SubsecRound, Utc};
 use indexmap::IndexMap;
 use lsf_core::Store;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::facade::{AdminError, ExecuteError, ExecuteResponse, OpAuth, OpContext, ShopView};
+use super::facade::{
+    AdminError, ExecuteError, ExecuteResponse, Fixture, FixtureReport, OpAuth, OpContext, ShopView,
+    TickReport,
+};
 use super::samples::{self, SampleError, ShopLookup};
 use super::sync::{StoreSync, Synced};
 use super::{HttpRequest, HttpResponse};
@@ -29,7 +33,7 @@ use crate::events::{
 };
 use crate::graphql::{self, Bucket, Request};
 use crate::resolve::ShopResolver;
-use crate::runtime::{AdminClock, AdminRuntime};
+use crate::runtime::{AdminClock, AdminRuntime, ClockSnapshot};
 use crate::state::{self, Clock, Event, Record, Savepoint, ShopState, Shops};
 use crate::throttle::{self, Plan, Throttle};
 use crate::version::{self, AdminPath, ApiVersion, Resolution, Served};
@@ -170,6 +174,12 @@ impl LiveShop {
     }
 }
 
+/// Internal movement passed to [`AdminApi::run_clock_tick`].
+enum ClockMove {
+    Absolute(DateTime<Utc>),
+    Advance(chrono::Duration),
+}
+
 /// Internal output of [`AdminApi::execute_inner`], carrying extra HTTP audit metadata alongside
 /// the public [`ExecuteResponse`].
 struct ExecutedOperation {
@@ -194,6 +204,8 @@ pub struct Reseeded {
 pub struct AdminApi {
     runtime: Arc<AdminRuntime>,
     clock: AdminClock,
+    /// Initial mode of `clock` captured at construction, restored by [`AdminApi::reset`].
+    initial_clock: ClockSnapshot,
     /// Whether `options.clock` was provided explicitly (takes precedence over `store.now`).
     explicit_clock: bool,
     ids: Arc<IdGen>,
@@ -345,6 +357,7 @@ impl AdminApi {
         let runtime = runtime.unwrap_or_else(AdminRuntime::shared);
         let explicit_clock = clock.is_some();
         let clock = clock.unwrap_or_else(AdminClock::system);
+        let initial_clock = clock.snapshot();
         let ids = Arc::new(IdGen::from_seed(id_seed));
         let client_id = app_domain::client_id(app.as_ref());
         let scopes: Vec<String> = match &app {
@@ -427,6 +440,7 @@ impl AdminApi {
         AdminApi {
             runtime,
             clock: clock.clone(),
+            initial_clock,
             explicit_clock,
             ids,
             seed: Mutex::new(seed),
@@ -484,7 +498,13 @@ impl AdminApi {
     ///
     /// Subscribers are always invoked after the shop lock has been released, so re-entrant calls
     /// to [`AdminApi::view`], [`AdminApi::execute`], [`AdminApi::subscribe`], and
-    /// [`AdminApi::unsubscribe`] never deadlock.
+    /// [`AdminApi::unsubscribe`] never deadlock. Registered subscribers are preserved across
+    /// [`AdminApi::reset`].
+    ///
+    /// While [`EventLog`] guarantees strict global `seq` order across all subscriber and webhook
+    /// deliveries, under concurrent calls an [`AdminApi::execute`] (or clock tick) call may return
+    /// while another thread is actively draining its committed batch from the shared FIFO dispatch
+    /// queue.
     pub fn subscribe(
         &self,
         handler: impl Fn(&AdminEvent) + Send + Sync + 'static,
@@ -505,17 +525,272 @@ impl AdminApi {
         self.events.events_since(since_seq, filter)
     }
 
+    /// Resolves `shop` (`None` targets the default shop) to its normalized domain and live lock.
+    fn resolve_shop(
+        &self,
+        shop: Option<&str>,
+    ) -> Result<(String, Arc<Mutex<LiveShop>>), AdminError> {
+        let domain = shop
+            .map(oauth::normalize_shop)
+            .unwrap_or_else(|| self.default_shop());
+        let live = self
+            .shop(&domain)
+            .ok_or_else(|| AdminError::ShopNotFound(domain.clone()))?;
+        Ok((domain, live))
+    }
+
     /// Returns a read-only [`ShopView`] facade over `shop` (`None` targets the default shop).
     ///
     /// Never exposes internal mutable shop state and holds no lock across calls.
     pub fn view(&self, shop: Option<&str>) -> Result<ShopView<'_>, AdminError> {
-        let domain = shop
-            .map(oauth::normalize_shop)
-            .unwrap_or_else(|| self.default_shop());
-        if !self.has_shop(&domain) {
-            return Err(AdminError::ShopNotFound(domain));
-        }
+        let (domain, _) = self.resolve_shop(shop)?;
         Ok(ShopView::new(self, domain))
+    }
+
+    /// Returns the effective UTC timestamp of `shop` (`None` targets the default shop), truncated
+    /// to whole seconds.
+    pub fn now(&self, shop: Option<&str>) -> Result<DateTime<Utc>, AdminError> {
+        let (_, live) = self.resolve_shop(shop)?;
+        Ok(lock(&live).state.now())
+    }
+
+    /// Freezes `shop`'s clock at `at` (`None` targets the default shop), runs due time-based work
+    /// (`domains::tick`), commits due events (`payment_schedules/due`, `customers/redact`, etc.)
+    /// as a root batch (`cause: None`), and drains subscribers and webhooks without holding any
+    /// shop lock.
+    ///
+    /// When targeting the default shop and the instance [`AdminClock`] is already frozen/manual
+    /// (for example configured via [`AdminOptions::clock`]), this also updates the shared
+    /// [`AdminClock`] used by throttling, tokens, store sync, and webhook timestamps. When the
+    /// instance uses the live system [`AdminClock`], or when targeting a secondary shop, only the
+    /// target shop's own clock is frozen so throttle refilling, token expiry, and other shops stay
+    /// isolated.
+    pub fn set_clock(
+        &self,
+        shop: Option<&str>,
+        at: DateTime<Utc>,
+    ) -> Result<TickReport, AdminError> {
+        self.run_clock_tick(shop, Some(ClockMove::Absolute(at)))
+    }
+
+    /// Advances `shop`'s clock by `by` (`None` targets the default shop), runs due time-based work
+    /// (`domains::tick`), commits due events as a root batch (`cause: None`), and drains
+    /// subscribers and webhooks without holding any shop lock.
+    ///
+    /// Updates the shared [`AdminClock`] when targeting the default shop on an instance configured
+    /// with a frozen [`AdminClock`]; otherwise updates only the target shop's own clock without
+    /// freezing or disturbing the live system [`AdminClock`] or other shops.
+    pub fn advance_clock(
+        &self,
+        shop: Option<&str>,
+        by: chrono::Duration,
+    ) -> Result<TickReport, AdminError> {
+        self.run_clock_tick(shop, Some(ClockMove::Advance(by)))
+    }
+
+    /// Runs due time-based work on `shop` (`None` targets the default shop) at its current clock
+    /// without moving the clock, commits due events as a root batch (`cause: None`), and drains
+    /// subscribers and webhooks without holding any shop lock.
+    pub fn tick(&self, shop: Option<&str>) -> Result<TickReport, AdminError> {
+        self.run_clock_tick(shop, None)
+    }
+
+    fn run_clock_tick(
+        &self,
+        shop: Option<&str>,
+        movement: Option<ClockMove>,
+    ) -> Result<TickReport, AdminError> {
+        let (_, shop) = self.resolve_shop(shop)?;
+        let (report, committed) = {
+            let mut live = lock(&shop);
+            let before_clock = live.state.clock();
+            let before_now = live.state.now();
+            let before = (live.state.revision(), before_clock);
+            let mut clock_moved = false;
+            if let Some(movement) = movement {
+                let target = match movement {
+                    ClockMove::Absolute(at) => (1..=9999)
+                        .contains(&at.year())
+                        .then_some(at.trunc_subsecs(0)),
+                    ClockMove::Advance(by) => before_now
+                        .checked_add_signed(by)
+                        .filter(|at| (1..=9999).contains(&at.year()))
+                        .map(|at| at.trunc_subsecs(0)),
+                }
+                .ok_or_else(|| {
+                    AdminError::InvalidClock(
+                        "the clock cannot move that far: it stays between the years 1 and 9999"
+                            .to_string(),
+                    )
+                })?;
+                if live.default && self.clock.set_if_frozen(target) {
+                    live.state.set_clock(Clock::System);
+                } else {
+                    live.state.set_clock(Clock::Frozen(target));
+                }
+                clock_moved = live.state.now() != before_now || live.state.clock() != before_clock;
+            }
+            self.prepare_events(&live.state);
+            let savepoint = live.state.savepoint();
+            let ticked = self.tick_state(&mut live.state);
+            let raw_events = live.state.take_events();
+            let committed = self
+                .commit_shop_events(&mut live, savepoint, before, raw_events, None)
+                .expect("root tick commit cannot exceed cascade limits");
+            // `count_change` checks `(revision, state.clock())`, which stays `(r, Clock::System)`
+            // when the default shop's frozen `AdminClock` moved without writing records.
+            if live.default && clock_moved && (live.state.revision(), live.state.clock()) == before
+            {
+                self.sync.changed();
+            }
+            let erased_customer_ids = ticked
+                .erased
+                .iter()
+                .filter_map(|customer| customer.get("id").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect();
+            let report = TickReport {
+                now: live.state.now(),
+                events: committed.clone(),
+                erased_customer_ids,
+                deleted_checkouts: ticked.deleted_checkouts,
+            };
+            (report, committed)
+        };
+        self.drain_events(&committed);
+        Ok(report)
+    }
+
+    /// Silently loads pre-shaped fixture records (and an optional replacement clock) directly into
+    /// `shop` (`None` targets the default shop).
+    ///
+    /// Guarantees:
+    /// - Validates all records before mutating shop state (including non-empty `__typename` and
+    ///   `id`, no duplicate `id`s within the batch, and numeric GID suffixes strictly below
+    ///   `2^53`) so malformed input never leaves partial writes behind (returning
+    ///   [`AdminError::InvalidFixture`]).
+    /// - Preserves exact GIDs, `createdAt`, and `updatedAt` verbatim.
+    /// - Updates `by_type`, field indexes (such as handle and order-number lookups), and advances
+    ///   ID counters strictly above any loaded numeric GID suffix so subsequent mutations never
+    ///   collide.
+    /// - Emits zero events to [`EventLog`], subscribers, or webhooks.
+    /// - Increments `StoreSync` on the default shop so storefront and checkout views reflect the
+    ///   fixture immediately.
+    pub fn load_fixture(
+        &self,
+        shop: Option<&str>,
+        fixture: Fixture,
+    ) -> Result<FixtureReport, AdminError> {
+        const MAX_FIXTURE_GID_ID: u64 = 1u64 << 53;
+
+        let mut validated = Vec::with_capacity(fixture.records.len());
+        let mut seen_ids = HashSet::with_capacity(fixture.records.len());
+        for (index, value) in fixture.records.into_iter().enumerate() {
+            let Value::Object(map) = value else {
+                return Err(AdminError::InvalidFixture(format!(
+                    "fixture record at index {index} must be a JSON object"
+                )));
+            };
+            let valid_typename = map
+                .get("__typename")
+                .and_then(Value::as_str)
+                .is_some_and(|name| !name.trim().is_empty());
+            if !valid_typename {
+                return Err(AdminError::InvalidFixture(format!(
+                    "fixture record at index {index} is missing a non-empty string `__typename`"
+                )));
+            }
+            let Some(id) = map
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+                .map(str::to_string)
+            else {
+                return Err(AdminError::InvalidFixture(format!(
+                    "fixture record at index {index} is missing a non-empty string `id`"
+                )));
+            };
+            if let Some((_, numeric_id)) = state::parse_gid(&id) {
+                if numeric_id >= MAX_FIXTURE_GID_ID {
+                    return Err(AdminError::InvalidFixture(format!(
+                        "fixture record at index {index} has numeric GID suffix {numeric_id} >= {MAX_FIXTURE_GID_ID}: {id}"
+                    )));
+                }
+            } else if let Some(rest) = id.strip_prefix("gid://shopify/")
+                && let Some((_, suffix)) = rest.split_once('/')
+                && {
+                    let suffix = suffix.split_once('?').map_or(suffix, |(head, _)| head);
+                    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+                }
+            {
+                return Err(AdminError::InvalidFixture(format!(
+                    "fixture record at index {index} has overflowing numeric GID suffix: {id}"
+                )));
+            }
+            if !seen_ids.insert(id.clone()) {
+                return Err(AdminError::InvalidFixture(format!(
+                    "fixture record at index {index} has duplicate `id`: {id}"
+                )));
+            }
+            validated.push((id, map));
+        }
+        let clock_update = match fixture.clock {
+            Some(clock) if clock.is_frozen() => {
+                let at = clock.now_secs();
+                if !(1..=9999).contains(&at.year()) {
+                    return Err(AdminError::InvalidClock(
+                        "the clock cannot move that far: it stays between the years 1 and 9999"
+                            .to_string(),
+                    ));
+                }
+                Some(Some(at))
+            }
+            Some(_) => Some(None),
+            None => None,
+        };
+
+        let (domain, shop) = self.resolve_shop(shop)?;
+        let loaded = validated.len();
+        let now = {
+            let mut live = lock(&shop);
+            let before_now = live.state.now();
+            let before_clock = live.state.clock();
+            for (id, record) in validated {
+                live.state.insert_as(id, record);
+            }
+            if let Some(target) = clock_update {
+                match target {
+                    Some(at) => {
+                        if live.default && self.clock.set_if_frozen(at) {
+                            live.state.set_clock(Clock::System);
+                        } else {
+                            live.state.set_clock(Clock::Frozen(at));
+                        }
+                    }
+                    None => {
+                        if live.default && self.clock.is_frozen() {
+                            self.clock.reset_to_system();
+                        }
+                        live.state.set_clock(Clock::System);
+                    }
+                }
+            }
+            live.state.take_events();
+            let clock_changed =
+                live.state.now() != before_now || live.state.clock() != before_clock;
+            if loaded > 0 {
+                // Invalidate cached product snapshots under the shop lock (matching
+                // `prepare_events` lock order: shop lock -> snapshots lock) so a concurrent
+                // `productUpdate` never compares against a stale pre-fixture snapshot.
+                lock(&self.event_snapshots).remove(&domain);
+                live.changed = true;
+            }
+            if live.default && (loaded > 0 || clock_changed) {
+                self.sync.changed();
+            }
+            live.state.now()
+        };
+        Ok(FixtureReport { loaded, now })
     }
 
     /// Unified GraphQL execution for both HTTP handlers and in-process Rust callers.
@@ -1074,7 +1349,7 @@ impl AdminApi {
     /// Does what the shop's clock passed since the last time (`domains::tick`), while the shop
     /// is locked, and records `customers/redact` events for any processed data erasures so they
     /// are committed to the event log and triggered post-commit after the shop lock is released.
-    pub(super) fn tick(&self, state: &mut ShopState) -> crate::domains::Ticked {
+    pub(super) fn tick_state(&self, state: &mut ShopState) -> crate::domains::Ticked {
         let ticked = crate::domains::tick(state);
         let redact_events: Vec<(String, Value)> = {
             let lookup = samples::ShopLookup(state);
@@ -1333,9 +1608,18 @@ impl AdminApi {
         Reseeded { dropped }
     }
 
-    /// Puts every shop back to the seed, forgets the subscriptions the backend made and the
-    /// tokens OAuth issued, and installs the app again on every shop: `DELETE /__lsf/admin`.
+    /// Resets every shop back to its seed and restores the instance clock to its initial
+    /// [`AdminOptions::clock`] configuration (`DELETE /__lsf/admin`).
+    ///
+    /// Clears per-shop mutations, outboxes, blobs, GraphQL webhook subscriptions, throttle
+    /// buckets, Shopify App Event product snapshots, and buffered [`EventLog`] entries (including
+    /// reactive cascade chain counters), revokes OAuth tokens and reinstalls default tokens, and
+    /// increments `StoreSync` for the default shop.
+    ///
+    /// Keeps [`EventLog`] sequence numbers strictly monotonic (never reusing `seq` numbers across
+    /// resets) and preserves in-process subscribers registered via [`AdminApi::subscribe`].
     pub fn reset(&self) -> Vec<String> {
+        self.clock.restore(self.initial_clock);
         let seed = lock(&self.seed);
         let mut tokens = lock(&self.tokens);
         let mut domains = Vec::new();
@@ -1353,9 +1637,12 @@ impl AdminApi {
             domains.push(domain);
         }
         self.webhooks.registry().clear_all();
+        drop(tokens);
+        drop(seed);
         self.throttle.reset();
         // The products are the seed's again: the Events compare with them from the next change.
         lock(&self.event_snapshots).clear();
+        self.events.clear();
         domains
     }
 
@@ -2212,15 +2499,22 @@ impl AdminApi {
                 grant.client_id.as_str()
             });
         let key = throttle::key(&domain, client_id);
+        // Commit any due clock work as its own root batch (`cause: None`) before opening the
+        // operation's savepoint, so due ticks (for example a due data erasure) are never billed to
+        // a reactive chain's cascade budget and never rolled back if the operation fails.
+        let tick_committed = if allow_mutation {
+            self.prepare_events(&live.state);
+            let tick_before = (live.state.revision(), live.state.clock());
+            let tick_savepoint = live.state.savepoint();
+            self.tick_state(&mut live.state);
+            let tick_events = live.state.take_events();
+            self.commit_shop_events(&mut live, tick_savepoint, tick_before, tick_events, None)
+                .expect("root tick commit cannot exceed cascade limits")
+        } else {
+            Vec::new()
+        };
         let before = (live.state.revision(), live.state.clock());
         let savepoint = allow_mutation.then(|| live.state.savepoint());
-        if allow_mutation {
-            self.prepare_events(&live.state);
-            // What the shop's clock passed since the last request (a payment schedule that came
-            // due, a data erasure ten days old, a scheduled listing): a change like the request's
-            // own.
-            self.tick(&mut live.state);
-        }
         let origin = ctx
             .origin
             .as_deref()
@@ -2244,26 +2538,38 @@ impl AdminApi {
             graphql::add_cost_fields(version.schema(), query, &mut response);
         }
         response.extensions.extend(resolver.extensions());
-        let (effects, committed) = if allow_mutation {
+        let op_result = if allow_mutation {
             let savepoint = savepoint.expect("savepoint opened for mutation");
             let raw_events = live.state.take_events();
             let effects = platform::access::effects(&raw_events);
-            let committed = self.commit_shop_events(
+            match self.commit_shop_events(
                 &mut live,
                 savepoint,
                 before,
                 raw_events,
                 ctx.cause.as_ref(),
-            )?;
-            if !effects.is_empty() {
-                // Applied to the tokens once the shop is unlocked: no request runs on the shop
-                // until they are.
-                live.auth_generation += 1;
-                live.auth_pending += 1;
+            ) {
+                Ok(committed) => {
+                    if !effects.is_empty() {
+                        // Applied to the tokens once the shop is unlocked: no request runs on the
+                        // shop until they are.
+                        live.auth_generation += 1;
+                        live.auth_pending += 1;
+                    }
+                    Ok((effects, committed))
+                }
+                Err(err) => Err(err),
             }
-            (effects, committed)
         } else {
-            (Vec::new(), Vec::new())
+            Ok((Vec::new(), Vec::new()))
+        };
+        let (effects, committed) = match op_result {
+            Ok(pair) => pair,
+            Err(err) => {
+                drop(live);
+                self.drain_events(&tick_committed);
+                return Err(err);
+            }
         };
         let app = if capture_audit {
             live.state.all("App").next().map(|app| {
@@ -2290,7 +2596,9 @@ impl AdminApi {
             live.auth_pending -= 1;
             live.auth_generation += 1;
         }
-        self.drain_events(&committed);
+        if !tick_committed.is_empty() || !committed.is_empty() {
+            self.events.drain_dispatch_queue(&self.webhooks);
+        }
         let elapsed = started.elapsed();
         let body = response.to_json();
         Ok(ExecutedOperation {
