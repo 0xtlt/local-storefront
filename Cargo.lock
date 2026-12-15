@@ -2320,7 +2320,7 @@ name = "lsf-admin"
 version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
- "brotli",
+ "brotli-decompressor",
  "chrono",
  "chrono-tz",
  "flate2",
@@ -2329,6 +2329,7 @@ dependencies = [
  "hmac",
  "indexmap 2.14.2",
  "lsf-core",
+ "lz4_flex",
  "regex",
  "serde",
  "serde_json",
@@ -2460,6 +2461,12 @@ dependencies = [
  "sha1 0.11.0",
  "sha2 0.11.1",
 ]
+
+[[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 
 [[package]]
 name = "mach2"

@@ -75,10 +75,9 @@ impl Status {
 
 /// The files of a version, embedded.
 pub(crate) struct Files {
-    /// `admin.graphql.br`: the SDL, Brotli-compressed.
+    /// Pre-parsed binary schema compiled by `build.rs`, LZ4-compressed (standalone for the base
+    /// version, field-granular delta against the base for later versions).
     pub schema: &'static [u8],
-    /// `introspection.graphql`: the introspection types (`__Schema`, …) as Shopify defines them.
-    pub introspection: &'static str,
     /// `access.json`: the `requiredAccess` texts of its types and fields.
     pub access: &'static str,
     /// `search.json`: the filters the `query` argument of each connection documents.
@@ -106,12 +105,7 @@ macro_rules! version {
             status: Status::$status,
             adapters: $adapters,
             files: Files {
-                schema: include_bytes!(concat!("../schemas/admin/", $name, "/admin.graphql.br")),
-                introspection: include_str!(concat!(
-                    "../schemas/admin/",
-                    $name,
-                    "/introspection.graphql"
-                )),
+                schema: include_bytes!(concat!(env!("OUT_DIR"), "/admin-", $name, ".schema.lz4")),
                 access: include_str!(concat!("../schemas/admin/", $name, "/access.json")),
                 search: include_str!(concat!("../schemas/admin/", $name, "/search.json")),
                 topics: include_str!(concat!("../schemas/admin/", $name, "/topics.json")),

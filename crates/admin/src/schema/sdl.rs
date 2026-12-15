@@ -8,8 +8,9 @@ use graphql_parser::schema as s;
 use indexmap::IndexMap;
 use serde_json::{Map, Number, Value};
 
-use super::{
+use super::model::{
     DirectiveDef, DirectiveLocation, EnumValue, Field, InputValue, Kind, Schema, TypeDef, TypeRef,
+    meta_fields,
 };
 
 /// The reason `@deprecated` gives when it is not given one (its default in the spec).
@@ -113,35 +114,39 @@ pub(super) fn build(sdl: &str, introspection: &str) -> Result<Schema, String> {
     Ok(schema)
 }
 
-/// `__typename`, `__schema` and `__type`, as graphql-ruby declares them.
-fn meta_fields() -> [Field; 3] {
-    let non_null = |name: &str| TypeRef::NonNull(Box::new(TypeRef::Named(name.to_string())));
-    let field = |name: &str, description: &str, ty: TypeRef| Field {
-        name: name.to_string(),
-        description: Some(description.to_string()),
-        args: IndexMap::new(),
-        ty,
-        deprecation: None,
+/// A float as Ruby's `Float#to_s` writes it: `1.5`, `100.0`, `1.0e+20`, `1.0e-05`.
+pub(crate) fn format_float(number: f64) -> String {
+    if number.is_nan() {
+        return "NaN".to_string();
+    }
+    if number.is_infinite() {
+        return if number > 0.0 {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }
+        .to_string();
+    }
+    let magnitude = number.abs();
+    if number == 0.0 || (1e-4..1e16).contains(&magnitude) {
+        let text = number.to_string();
+        return if text.contains('.') {
+            text
+        } else {
+            format!("{text}.0")
+        };
+    }
+    // Rust writes the shortest digits that read back the same, as Ruby does.
+    let text = format!("{number:e}");
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    let mantissa = if mantissa.contains('.') {
+        mantissa.to_string()
+    } else {
+        format!("{mantissa}.0")
     };
-    let mut ty = field(
-        "__type",
-        "A type in the GraphQL system",
-        TypeRef::Named("__Type".to_string()),
-    );
-    let name = InputValue {
-        name: "name".to_string(),
-        description: None,
-        ty: non_null("String"),
-        default_value: None,
-        default_literal: None,
-        deprecation: None,
-    };
-    ty.args.insert(name.name.clone(), name);
-    [
-        field("__typename", "The name of this type", non_null("String")),
-        field("__schema", "This GraphQL schema", non_null("__Schema")),
-        ty,
-    ]
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let sign = if exponent < 0 { '-' } else { '+' };
+    format!("{mantissa}e{sign}{:02}", exponent.abs())
 }
 
 fn empty(name: String, kind: Kind, description: Option<String>) -> TypeDef {
@@ -309,7 +314,7 @@ fn json<'a>(value: &s::Value<'a, &'a str>) -> Value {
 fn literal<'a>(value: &s::Value<'a, &'a str>) -> String {
     match value {
         s::Value::Int(number) => number.as_i64().unwrap_or_default().to_string(),
-        s::Value::Float(number) => crate::graphql::print::float(*number),
+        s::Value::Float(number) => format_float(*number),
         s::Value::String(text) => serde_json::to_string(text).unwrap_or_default(),
         s::Value::Boolean(flag) => flag.to_string(),
         s::Value::Null => "null".to_string(),

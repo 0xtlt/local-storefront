@@ -67,37 +67,7 @@ pub fn string(text: &str) -> String {
 
 /// A float as Ruby's `Float#to_s` writes it: `1.5`, `100.0`, `1.0e+20`, `1.0e-05`.
 pub fn float(number: f64) -> String {
-    if number.is_nan() {
-        return "NaN".to_string();
-    }
-    if number.is_infinite() {
-        return if number > 0.0 {
-            "Infinity"
-        } else {
-            "-Infinity"
-        }
-        .to_string();
-    }
-    let magnitude = number.abs();
-    if number == 0.0 || (1e-4..1e16).contains(&magnitude) {
-        let text = number.to_string();
-        return if text.contains('.') {
-            text
-        } else {
-            format!("{text}.0")
-        };
-    }
-    // Rust writes the shortest digits that read back the same, as Ruby does.
-    let text = format!("{number:e}");
-    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
-    let mantissa = if mantissa.contains('.') {
-        mantissa.to_string()
-    } else {
-        format!("{mantissa}.0")
-    };
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let sign = if exponent < 0 { '-' } else { '+' };
-    format!("{mantissa}e{sign}{:02}", exponent.abs())
+    crate::schema::sdl::format_float(number)
 }
 
 /// A JSON value as `GraphQL::Language.serialize` writes it: `{key:value}` and `[a,b]` without

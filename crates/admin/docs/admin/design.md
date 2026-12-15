@@ -131,15 +131,18 @@ order of Shopify's introspection. The introspection types (`__Schema`, …) are 
 a block string when graphql-parser reads it back the same, as a quoted string otherwise (4 of
 them).
 
-The SDL is 3,982,241 bytes. Embedded with `include_str!`, it would be 4 MB of the binary; the
-generator also writes `admin.graphql.br` (Brotli, quality 11, 393,867 bytes), which the crate
-embeds and decompresses on first use: 0.4 MB of the binary. A Brotli step in a `build.rs` was
-rejected: build scripts run unoptimized, where quality 11 takes 46 s for this file (quality 9:
-1.8 s for 440 KB), and the build would compile `brotli` a second time for the host. A test checks
-that the `.br` is the `.graphql`, for each version. `schema::for_version(v)` parses a version's
-once (`OnceLock`), at its first request; `schema::admin()` is the default version's: 24 ms in
-release on an Apple M4 Pro (decompression about 5 ms, graphql-parser about 18 ms, the
-model the rest); `prepare` and the requested cost of a typical query take about 5 µs.
+The SDL is 3,982,241 bytes. The generator writes `admin.graphql.br` (Brotli, quality 11,
+393,867 bytes), which is shipped in the crate package so `crates/admin/build.rs` can read it
+offline alongside `introspection.graphql`. At compile time, `build.rs` decompresses and parses
+each version's SDL in parallel using the shared parser (`src/schema/sdl.rs`) and encodes the
+result into a compact, string-interned binary format (`src/schema/binary.rs`) compressed with
+pure-Rust LZ4 (`lz4_flex`), storing later versions as field-granular deltas against the base
+version so the combined embedded Admin and Partner schema binaries stay smaller than the
+previous raw/Brotli SDL inputs. A test checks that `.br` matches `.graphql` for each version,
+and another asserts exact structural and insertion-order parity between every pre-parsed binary
+schema and runtime `Schema::parse`. `schema::for_version(v)` decodes a version's binary once
+(`OnceLock`), at its first request (about 3.1 ms cold start in release, down from ~23 ms);
+`prepare` and the requested cost of a typical query take about 5 µs.
 
 Shopify's introspection lists four possible types that the schema does not define (`ExchangeV2`
 under `Node`, three user errors under `DisplayableError`). graphql-js's `buildClientSchema`
