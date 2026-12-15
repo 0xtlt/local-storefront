@@ -171,7 +171,7 @@ impl App {
     pub fn data_dir(&self) -> Option<PathBuf> {
         match self.source() {
             DataSource::Directory(directory) => Some(directory),
-            DataSource::Demo => None,
+            DataSource::Demo | DataSource::Json(_) | DataSource::Empty => None,
         }
     }
 
@@ -216,6 +216,8 @@ impl App {
             DataSource::Demo => {
                 "built-in demo store (the `init` command writes an editable copy)".to_string()
             }
+            DataSource::Json(_) => "in-memory JSON store".to_string(),
+            DataSource::Empty => "empty in-memory store".to_string(),
         }
     }
 }

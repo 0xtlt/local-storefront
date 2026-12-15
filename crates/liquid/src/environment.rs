@@ -1,6 +1,7 @@
 //! The set of tags and filters templates are parsed and rendered with.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::context::Context;
 use crate::error::Result;
@@ -36,6 +37,12 @@ impl Environment {
         crate::tags::register(&mut env);
         crate::filters::register(&mut env);
         env
+    }
+
+    /// The tags and filters of standard Liquid wrapped in an [`Arc`], ready to pass to
+    /// [`crate::Context::builder`].
+    pub fn standard_arc() -> Arc<Self> {
+        Arc::new(Self::standard())
     }
 
     /// Trims whitespace as Shopify's storefronts do rather than as the language says, like

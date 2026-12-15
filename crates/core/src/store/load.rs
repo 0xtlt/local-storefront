@@ -45,6 +45,10 @@ pub enum DataSource {
     Directory(PathBuf),
     /// The built-in demo store.
     Demo,
+    /// An in-memory JSON value in the format of a root data file.
+    Json(Json),
+    /// An empty store with default shop settings and no entities.
+    Empty,
 }
 
 /// What a file of a data directory is to the store: what [`SourceData::read`] reads it as.
@@ -257,6 +261,42 @@ fn file_stem(name: &str) -> String {
         .unwrap_or_default()
 }
 
+fn merge_store_json(
+    merged: &mut MergedInput,
+    name: &str,
+    json: &Json,
+    diagnostics: &mut Diagnostics,
+) {
+    let before = diagnostics.items.len();
+    let (input, skipped) =
+        match entity::<model::StoreInput>(FileKind::Store, name, json, "", diagnostics) {
+            Some(input) => (input, Skipped::default()),
+            // What has errors is left out, and the rest of the file is read: the
+            // references of the rest are checked in the same run.
+            None => match salvage_store(name, json, &diagnostics.items[before..]) {
+                Some(salvaged) => salvaged,
+                None => return,
+            },
+        };
+    for (section, kind, key) in [
+        ("products", "product", "handle"),
+        ("customers", "customer", "email"),
+        ("collections", "collection", "handle"),
+        ("pages", "page", "handle"),
+    ] {
+        for index in skipped.indices(section) {
+            if let Some(item) = json.get(section).and_then(|items| items.get(index)) {
+                merged.left_out.push(LeftOut {
+                    kind,
+                    key: entity_key(item, key, None),
+                    file: name.to_string(),
+                });
+            }
+        }
+    }
+    merge_store_file(merged, input, name, diagnostics, &skipped);
+}
+
 fn merge(files: Vec<DataFile>, diagnostics: &mut Diagnostics) -> MergedInput {
     let mut merged = MergedInput::default();
     for file in files {
@@ -294,39 +334,7 @@ fn merge(files: Vec<DataFile>, diagnostics: &mut Diagnostics) -> MergedInput {
         };
         match file.kind {
             FileKind::Store => {
-                let before = diagnostics.items.len();
-                let (input, skipped) = match entity::<model::StoreInput>(
-                    FileKind::Store,
-                    name,
-                    &json,
-                    "",
-                    diagnostics,
-                ) {
-                    Some(input) => (input, Skipped::default()),
-                    // What has errors is left out, and the rest of the file is read: the
-                    // references of the rest are checked in the same run.
-                    None => match salvage_store(name, &json, &diagnostics.items[before..]) {
-                        Some(salvaged) => salvaged,
-                        None => continue,
-                    },
-                };
-                for (section, kind, key) in [
-                    ("products", "product", "handle"),
-                    ("customers", "customer", "email"),
-                    ("collections", "collection", "handle"),
-                    ("pages", "page", "handle"),
-                ] {
-                    for index in skipped.indices(section) {
-                        if let Some(item) = json.get(section).and_then(|items| items.get(index)) {
-                            merged.left_out.push(LeftOut {
-                                kind,
-                                key: entity_key(item, key, None),
-                                file: name.to_string(),
-                            });
-                        }
-                    }
-                }
-                merge_store_file(&mut merged, input, name, diagnostics, &skipped);
+                merge_store_json(&mut merged, name, &json, diagnostics);
             }
             FileKind::Product => {
                 let single = json.is_object();
@@ -904,6 +912,9 @@ pub fn load(source: &DataSource, options: &LoadOptions) -> (Store, Diagnostics) 
 
 /// The name diagnostics use for data that did not come from a file.
 pub const OVERLAY_FILE: &str = "(request body)";
+
+/// The name diagnostics use for data loaded from [`DataSource::Json`].
+pub const JSON_SOURCE_FILE: &str = "(json)";
 
 /// The name of the overlay of what the Admin API changed (`lsf_app::admin::sync`).
 pub const ADMIN_OVERLAY_FILE: &str = "(admin api)";
@@ -1500,14 +1511,19 @@ impl SourceData {
     /// Reads the files of `source`.
     pub fn read(source: &DataSource) -> SourceData {
         let mut diagnostics = Diagnostics::new();
-        let (files, files_directory) = match source {
+        let (merged, files_directory) = match source {
             DataSource::Directory(root) => (
-                read_directory(root, &mut diagnostics),
+                merge(read_directory(root, &mut diagnostics), &mut diagnostics),
                 Some(root.join("files")),
             ),
-            DataSource::Demo => (demo_files(), None),
+            DataSource::Demo => (merge(demo_files(), &mut diagnostics), None),
+            DataSource::Json(json) => {
+                let mut merged = MergedInput::default();
+                merge_store_json(&mut merged, JSON_SOURCE_FILE, json, &mut diagnostics);
+                (merged, None)
+            }
+            DataSource::Empty => (MergedInput::default(), None),
         };
-        let merged = merge(files, &mut diagnostics);
         SourceData {
             merged,
             diagnostics,
@@ -4284,5 +4300,59 @@ mod tests {
                 product.handle
             );
         }
+    }
+
+    #[test]
+    fn loads_in_memory_json_and_empty_stores() {
+        let (store, diagnostics) = Store::from_json(serde_json::json!({
+            "shop": { "name": "Test Shop", "currency": "EUR" },
+            "products": [
+                { "title": "Widget", "price": "19.99" }
+            ]
+        }));
+        assert!(!diagnostics.has_errors(), "{diagnostics}");
+        assert_eq!(store.shop.name, "Test Shop");
+        assert_eq!(store.shop.currency, "EUR");
+        let product = store.product_by_handle("widget").expect("widget");
+        assert_eq!(product.title, "Widget");
+        assert_eq!(product.price_min(), 1999);
+
+        let (invalid_store, invalid_diagnostics) = Store::from_json(serde_json::json!({
+            "products": [
+                { "title": "Valid", "price": "5.00" },
+                { "title": "Bad", "unknown_field": true }
+            ]
+        }));
+        assert!(invalid_diagnostics.has_errors());
+        assert!(
+            invalid_diagnostics
+                .items
+                .iter()
+                .all(|item| item.file == JSON_SOURCE_FILE)
+        );
+        assert!(invalid_store.product_by_handle("valid").is_some());
+
+        let empty = Store::empty();
+        assert!(empty.products.is_empty());
+
+        let demo = Store::demo();
+        assert_eq!(demo.products.len(), 8);
+
+        let dir = std::env::temp_dir().join(format!(
+            "lsf-core-from-dir-{}-{}",
+            std::process::id(),
+            crate::util::short_hash("from_dir")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("store.json"),
+            r#"{"shop": {"name": "Dir Shop"}, "products": [{"title": "Cap", "price": "15.00"}]}"#,
+        )
+        .unwrap();
+        let (dir_store, dir_diagnostics) = Store::from_dir(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!dir_diagnostics.has_errors(), "{dir_diagnostics}");
+        assert_eq!(dir_store.shop.name, "Dir Shop");
+        assert!(dir_store.product_by_handle("cap").is_some());
     }
 }
