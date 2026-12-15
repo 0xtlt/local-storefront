@@ -220,6 +220,30 @@ impl ContextBuilder {
         self
     }
 
+    /// Defines multiple top-level variables visible to the template being rendered.
+    pub fn assigns<K, V>(mut self, vars: impl IntoIterator<Item = (K, V)>) -> Self
+    where
+        K: Into<String>,
+        V: Into<Value>,
+    {
+        for (name, value) in vars {
+            self.assigns.insert(name.into(), value.into());
+        }
+        self
+    }
+
+    /// Assigns every entry of a JSON object as a top-level template variable.
+    ///
+    /// Non-object JSON values are ignored.
+    pub fn assign_json(mut self, value: serde_json::Value) -> Self {
+        if let serde_json::Value::Object(map) = value {
+            for (name, val) in map {
+                self.assigns.insert(name, Value::from(val));
+            }
+        }
+        self
+    }
+
     pub fn now(mut self, now: DateTime<Utc>) -> Self {
         self.now = Some(now);
         self

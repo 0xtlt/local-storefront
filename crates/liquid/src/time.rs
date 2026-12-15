@@ -82,13 +82,14 @@ pub fn clock_now() -> DateTime<Utc> {
         nanos += (elapsed % 999) as i64 + 1;
     }
     // Reserve the instant atomically, so that two threads never get the same one.
-    let reserve = |previous: i64| nanos.max(previous.saturating_add(1));
-    let previous = LAST
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |previous| {
-            Some(reserve(previous))
-        })
-        .unwrap_or_else(|previous| previous);
-    let reserved = reserve(previous);
+    let mut previous = LAST.load(Ordering::Relaxed);
+    let reserved = loop {
+        let next = nanos.max(previous.saturating_add(1));
+        match LAST.compare_exchange_weak(previous, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break next,
+            Err(current) => previous = current,
+        }
+    };
     DateTime::from_timestamp_nanos(reserved)
 }
 

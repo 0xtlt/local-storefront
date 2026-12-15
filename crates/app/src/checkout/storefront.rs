@@ -296,7 +296,7 @@ impl<'s> Storefront<'s> {
             "id" => leaf(&owner),
             "handle" => leaf(&product.handle),
             "title" => leaf(&product.title),
-            "description" => leaf(crate::admin::state::value::plain_text(&product.description)),
+            "description" => leaf(lsf_core::util::plain_text(&product.description)),
             "descriptionHtml" => leaf(&product.description),
             "vendor" => leaf(&product.vendor),
             "productType" => leaf(&product.product_type),

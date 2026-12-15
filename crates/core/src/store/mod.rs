@@ -1,6 +1,7 @@
 //! The store: products, collections, content and customers, resolved from the data directory
 //! into a form that is cheap to query while rendering.
 
+#[doc(hidden)]
 pub mod build;
 mod collate;
 mod countries;
@@ -8,18 +9,21 @@ mod country_names;
 mod date;
 pub mod definitions;
 pub mod demo;
+#[doc(hidden)]
 pub mod docs;
 pub mod load;
 pub mod metafield_references;
 pub mod metafield_types;
 pub mod model;
 mod provinces;
+#[doc(hidden)]
 pub mod reference;
 pub mod theme_settings;
 pub mod validate;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
@@ -1284,6 +1288,53 @@ pub struct Store {
 }
 
 impl Store {
+    /// Loads the built-in demo store with default options.
+    pub fn demo() -> Store {
+        load::load(&load::DataSource::Demo, &load::LoadOptions::default()).0
+    }
+
+    /// Creates an empty store with default shop settings and no entities.
+    pub fn empty() -> Store {
+        load::load(&load::DataSource::Empty, &load::LoadOptions::default()).0
+    }
+
+    /// Loads and validates a store from `source` with `options`.
+    pub fn load(
+        source: &load::DataSource,
+        options: &load::LoadOptions,
+    ) -> (Store, crate::diagnostics::Diagnostics) {
+        load::load(source, options)
+    }
+
+    /// Loads and validates a store from a data directory on disk with default options.
+    pub fn from_dir(path: impl AsRef<Path>) -> (Store, crate::diagnostics::Diagnostics) {
+        Self::from_dir_with(path, &load::LoadOptions::default())
+    }
+
+    /// Loads and validates a store from a data directory on disk with custom [`load::LoadOptions`].
+    pub fn from_dir_with(
+        path: impl AsRef<Path>,
+        options: &load::LoadOptions,
+    ) -> (Store, crate::diagnostics::Diagnostics) {
+        load::load(
+            &load::DataSource::Directory(path.as_ref().to_path_buf()),
+            options,
+        )
+    }
+
+    /// Loads and validates a store from an in-memory JSON value with default options.
+    pub fn from_json(value: Json) -> (Store, crate::diagnostics::Diagnostics) {
+        Self::from_json_with(value, &load::LoadOptions::default())
+    }
+
+    /// Loads and validates a store from an in-memory JSON value with custom [`load::LoadOptions`].
+    pub fn from_json_with(
+        value: Json,
+        options: &load::LoadOptions,
+    ) -> (Store, crate::diagnostics::Diagnostics) {
+        load::load(&load::DataSource::Json(value), options)
+    }
+
     /// The size of an image known to the store, used to draw a placeholder of the right
     /// proportions when the file itself does not exist.
     pub fn image_size(&self, src: &str) -> Option<(u32, u32)> {
