@@ -5,7 +5,7 @@
 //! The templates are shopify.dev's ("List of standard metafield definitions" and "Standard
 //! metaobject definitions", read on 2026-10-31): their ids, names, types, owner types, reserved
 //! namespaces and keys, and validations (a maximum length; the shape of an ISBN, a UPC, an EAN;
-//! the scale of a rating), in [`METAFIELD_TEMPLATES`] and [`METAOBJECT_TEMPLATES`]. Each shop
+//! the scale of a rating), in `METAFIELD_TEMPLATES` and `METAOBJECT_TEMPLATES`. Each shop
 //! has the metafield templates as `StandardMetafieldDefinitionTemplate` records (they are
 //! `Node`s); the Admin API has no query of the metaobject templates ("The Admin API has no query
 //! that lists all of the templates").

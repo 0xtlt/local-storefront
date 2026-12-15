@@ -431,7 +431,7 @@ impl Object for ProductDrop {
 /// The product as `/products/<handle>.js` gives it: `{{ product | json }}` without `content`,
 /// with the product's `url` (under the language and market prefix of the request) and each
 /// variant's `quantity_price_breaks` (`[]` when it has none).
-/// https://shopify.dev/docs/api/ajax/reference/product
+/// <https://shopify.dev/docs/api/ajax/reference/product>
 pub fn ajax_product_json(site: &SiteRef, index: usize) -> Json {
     let product = &site.store.products[index];
     let Json::Object(fields) = ProductDrop::value(site, index).to_json() else {
@@ -482,8 +482,8 @@ fn insert_after(object: &mut Json, after: &str, key: &str, value: Json) {
 
 /// The most variants `product.variants` and the product JSON of the Ajax API give: the first 250,
 /// of the up to 2,048 a product can have. `product.variants_count` stays the total.
-/// https://shopify.dev/docs/storefronts/themes/product-merchandising/variants/support-high-variant-products
-/// https://shopify.dev/docs/api/ajax ("Product JSON responses are limited to a maximum of 250
+/// <https://shopify.dev/docs/storefronts/themes/product-merchandising/variants/support-high-variant-products>
+/// <https://shopify.dev/docs/api/ajax> ("Product JSON responses are limited to a maximum of 250
 /// variants")
 pub const MAX_VARIANTS: usize = 250;
 
@@ -522,7 +522,7 @@ fn product_image_json(site: &SiteRef, product: &Product, media_index: usize) -> 
 /// `.js`: the fields of the product resource of the REST Admin API that a storefront shows.
 /// `body_html` and `product_type` for `description` and `type`, `tags` as one string, prices as
 /// decimal strings, `options` and `images` as objects with ids, and `image`, the first image.
-/// https://shopify.dev/docs/api/admin-rest/latest/resources/product
+/// <https://shopify.dev/docs/api/admin-rest/latest/resources/product>
 pub fn storefront_json(site: &SiteRef, index: usize) -> Json {
     let product = &site.store.products[index];
     let decimal = |cents: i64| format!("{}.{:02}", cents / 100, cents % 100);

@@ -533,7 +533,7 @@ fn allocated(state: &ShopState, transfer: &str, item: &str) -> (i64, i64) {
 /// mutation do: each line's shipped, picked, processable and shippable quantities, the totals,
 /// the status (in progress once a shipment is in transit, transferred once every unit shipped
 /// and every shipment was received, which emits `inventory_transfers/complete`), and the units
-/// committed at the origin (see [`settle`]).
+/// committed at the origin (see `settle`).
 pub fn refresh(state: &mut ShopState, transfer: &str) {
     let lines = keys_of(state, transfer, "lineItems");
     let mut total = 0;

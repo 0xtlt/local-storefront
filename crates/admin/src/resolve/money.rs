@@ -3,7 +3,7 @@
 //! an amount its 64 bits of cents cannot hold.
 //!
 //! An amount is money when its input field is of the `Money` scalar, or of `Decimal` in an input
-//! that holds an amount ([`MONEY_DECIMALS`]: `MoneyInput.amount`, a discount's amount, a selling
+//! that holds an amount (`MONEY_DECIMALS`: `MoneyInput.amount`, a discount's amount, a selling
 //! plan's fixed price, …). A `Decimal` that is a rate, a percentage or a count is not.
 
 use serde_json::{Map, Value};
@@ -158,7 +158,7 @@ const INVALID_CODES: [&str; 3] = ["INVALID", "INVALID_INPUT", "INVALID_VALUE"];
 
 /// The payload of a mutation refused for its amounts: the errors in each list of user errors
 /// the payload has (`userErrors`, `…UserErrors`), with the code of an invalid input where the
-/// list's code enum has one ([`INVALID_CODES`]); the rest is left `null`.
+/// list's code enum has one (`INVALID_CODES`); the rest is left `null`.
 pub fn refused(schema: &Schema, payload_type: &str, errors: &[UserError]) -> Map<String, Value> {
     let mut payload = Map::new();
     let Some(payload_type) = schema.get(payload_type) else {

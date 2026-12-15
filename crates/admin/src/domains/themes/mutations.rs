@@ -21,7 +21,7 @@
 //!   error has none). Nor can the local theme, published or not: it is the directory, which
 //!   has no copy in the shop to publish again. `themes/delete`.
 //! - **`themeDuplicate(id:, name:)`**: an `UNPUBLISHED` copy with every file, named
-//!   "Copy of <name>" unless given one (the admin's). `themes/create`.
+//!   `"Copy of <name>"` unless given one (the admin's). `themes/create`.
 //! - **`themePublish(id:)`**: the theme becomes `MAIN` and the main one `UNPUBLISHED` ("There
 //!   can only be one main theme at any time"). `themes/publish` for the theme published,
 //!   `themes/update` for the one it replaces. The storefront serves the main theme.

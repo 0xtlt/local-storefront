@@ -167,8 +167,8 @@ fn applied_sort_by(order: SortOrder) -> &'static str {
 
 /// What a search does with the products that cannot be bought (`unavailable_products`): `show`
 /// them in their place, `hide` them, or put them `last`, the default.
-/// https://shopify.dev/docs/storefronts/themes/navigation-search/search
-/// https://shopify.dev/docs/api/ajax/reference/predictive-search
+/// <https://shopify.dev/docs/storefronts/themes/navigation-search/search>
+/// <https://shopify.dev/docs/api/ajax/reference/predictive-search>
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Unavailable {
     Show,

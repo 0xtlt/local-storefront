@@ -17,7 +17,7 @@
 //!   checkout's delivery rates of the store data (`checkout.shipping_rates`, every address
 //!   charged the same) and the locations that offer local pickup.
 //! - `draftOrderInvoicePreview` answers the invoice email as `draftOrderInvoiceSend` would send
-//!   it, in the HTML of the reference's examples ("Invoice #D1 from <shop>", the custom message
+//!   it, in the HTML of the reference's examples (`"Invoice #D1 from <shop>"`, the custom message
 //!   with its line breaks), the subject given or "Draft Order #D1"; a completed draft answers the
 //!   example's "Draft order Invoice can't be sent. This draft order is already paid.". Nothing is
 //!   sent or changed.

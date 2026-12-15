@@ -1,6 +1,7 @@
 [package]
 name = "lsf-app"
 description = "A Shopify app run locally against lsf-core's store data: its Functions and checkout UI extensions in a local checkout, and the Admin API (GraphQL, 2026-10) and webhooks its backend talks to"
+publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

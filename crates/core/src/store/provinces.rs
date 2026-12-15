@@ -3,7 +3,7 @@
 //! sends (`address[province]`) and the English name a selector shows. Each country's are sorted
 //! by name, as Shopify's `data-provinces` lists them.
 //!
-//! Generated from Shopify/worldwide (https://github.com/Shopify/worldwide, commit `05a6a91`),
+//! Generated from Shopify/worldwide (<https://github.com/Shopify/worldwide>, commit `05a6a91`),
 //! (c) Shopify Inc., MIT license (see `data/NOTICE.md`): the `zones` of `data/regions/<code>.yml`,
 //! labelled by `data/cldr/locales/en/subdivisions.yml` (`territories.yml` for a zone that is a
 //! territory of its own, as Guam is). Türkiye is left out: Shopify lists no province for it.

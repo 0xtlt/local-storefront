@@ -1,4 +1,4 @@
-//! The versions of the Admin API: the ones lsf knows ([`KNOWN`], the one place that lists them),
+//! The versions of the Admin API: the ones lsf knows (`KNOWN`, the one place that lists them),
 //! the ones a server serves ([`Served`]), and which one answers a request.
 //!
 //! **A version is data.** Each one has, in `crates/admin/schemas/admin/<version>/`, what
@@ -8,7 +8,7 @@
 //! (`topics.json`); and, for the tests, Shopify's example payloads of its webhooks
 //! (`tests/fixtures/webhooks/examples-<version>.json`). Each module parses its part the first
 //! time a request of the version needs it: [`crate::schema::for_version`],
-//! [`crate::auth::scopes::for_version`], [`crate::search::for_version`],
+//! [`crate::auth::scopes::for_version`], `crate::search::for_version`,
 //! [`crate::webhooks::topics::for_version`]. The records are one store for every version; where a
 //! version shows a field differently, its [`Adapter`]s say how (see [`adapt`]).
 //!
@@ -126,7 +126,7 @@ macro_rules! version {
     };
 }
 
-/// How many versions lsf knows: the length of [`KNOWN`].
+/// How many versions lsf knows: the length of `KNOWN`.
 pub const COUNT: usize = 2;
 
 /// Every version lsf knows, oldest first: its name, its status, its files, its adapters. Adding a
@@ -138,7 +138,7 @@ static KNOWN: [Entry; COUNT] = [
     version!("2027-01", ReleaseCandidate, adapt::V2027_01),
 ];
 
-/// A version of the Admin API lsf knows: a handle on its entry of [`KNOWN`], cheap to copy and
+/// A version of the Admin API lsf knows: a handle on its entry of `KNOWN`, cheap to copy and
 /// compare. What a request runs in: a resolver asks it with `ShopResolver::version`, a mutation
 /// with `Mutation::version`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -176,7 +176,7 @@ impl ApiVersion {
         self.entry().status
     }
 
-    /// Its place in [`KNOWN`]: what the tables parsed per version are indexed by.
+    /// Its place in `KNOWN`: what the tables parsed per version are indexed by.
     pub fn index(self) -> usize {
         self.0
     }
@@ -257,7 +257,7 @@ pub enum Resolution {
 }
 
 impl Served {
-    /// Serves these versions, in the order of [`KNOWN`]. At least one.
+    /// Serves these versions, in the order of `KNOWN`. At least one.
     pub fn new(versions: impl IntoIterator<Item = ApiVersion>) -> Served {
         let mut versions: Vec<ApiVersion> = versions.into_iter().collect();
         versions.sort_by_key(|version| version.index());

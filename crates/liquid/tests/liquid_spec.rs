@@ -34,8 +34,8 @@ use lsf_liquid::{
 };
 use serde_json::Value as Json;
 
-/// The revision of liquid-spec the baselines were recorded against.
-const REVISION: &str = include_str!("../../../tools/liquid-spec/REVISION");
+/// The path to the revision of liquid-spec the baselines were recorded against.
+const REVISION_PATH: &str = "tools/liquid-spec/REVISION";
 
 /// The suites that test the language, and the number of their specs that must pass.
 /// Raise a number when more pass; never lower it.
@@ -674,9 +674,15 @@ fn matches_liquid_spec() {
         eprintln!("skipped: run `mise run liquid-spec:fetch` to download Shopify's liquid-spec");
         return;
     };
+    let Ok(expected_revision) = std::fs::read_to_string(workspace_root().join(REVISION_PATH))
+    else {
+        eprintln!("skipped: {REVISION_PATH} is absent outside the workspace");
+        return;
+    };
+    let expected_revision = expected_revision.trim();
     assert_eq!(
         revision.trim(),
-        REVISION.trim(),
+        expected_revision,
         "the downloaded liquid-spec is not the revision the baselines were recorded against: \
          run `mise run liquid-spec:fetch`"
     );
@@ -743,7 +749,10 @@ fn matches_liquid_spec() {
         tallies.push((suite, tally));
     }
 
-    eprintln!("liquid-spec {}", &REVISION.trim()[..12]);
+    eprintln!(
+        "liquid-spec {}",
+        expected_revision.get(..12).unwrap_or(expected_revision)
+    );
     eprintln!(
         "{:<32}{:>8}{:>8}{:>9}",
         "suite", "passed", "failed", "skipped"

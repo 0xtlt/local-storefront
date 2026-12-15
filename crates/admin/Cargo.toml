@@ -5,6 +5,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/lsf-admin"
+readme = "README.md"
+keywords = ["shopify", "graphql", "admin-api", "webhooks", "mock"]
+categories = ["web-programming", "development-tools::testing", "simulation"]
+exclude = ["schemas/admin/*/admin.graphql", "docs/"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = ["network", "embedded-ui"]

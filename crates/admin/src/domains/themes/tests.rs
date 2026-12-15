@@ -11,12 +11,19 @@ use crate::state::{Blob, ShopState};
 
 /// A copy of lsf-theme's fixture theme in a directory of the test's, so that a test that
 /// would write to it (none should) cannot change the fixture.
-fn theme_directory(name: &str) -> PathBuf {
+fn theme_directory(name: &str) -> Option<PathBuf> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../theme/tests/fixtures/theme");
+    if !source.exists() {
+        eprintln!(
+            "skipped: {} is absent outside the workspace",
+            source.display()
+        );
+        return None;
+    }
     let target = std::env::temp_dir().join(format!("lsf-themes-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&target);
     copy(&source, &target);
-    target
+    Some(target)
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -32,11 +39,11 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-fn shop_with_theme(name: &str) -> (ShopState, PathBuf) {
+fn shop_with_theme(name: &str) -> Option<(ShopState, PathBuf)> {
+    let root = theme_directory(name)?;
     let mut shop = shop();
-    let root = theme_directory(name);
     super::attach(&mut shop, &root);
-    (shop, root)
+    Some((shop, root))
 }
 
 /// Every file of a directory, by relative path, with its content.
@@ -68,7 +75,9 @@ const UPSERT: &str = "mutation($id: ID!, $files: [OnlineStoreThemeFilesUpsertFil
 
 #[test]
 fn the_local_theme_is_the_main_theme_and_its_files_are_the_directorys() {
-    let (mut shop, root) = shop_with_theme("files");
+    let Some((mut shop, root)) = shop_with_theme("files") else {
+        return;
+    };
     let answer = run(
         &mut shop,
         "{
@@ -123,7 +132,9 @@ fn the_local_theme_is_the_main_theme_and_its_files_are_the_directorys() {
 /// bytes, CRLF kept, and the MD5 of nothing for an empty file.
 #[test]
 fn a_checksum_is_the_md5_of_the_bytes_crlf_and_empty_files_too() {
-    let (mut shop, _root) = shop_with_theme("checksums");
+    let Some((mut shop, _root)) = shop_with_theme("checksums") else {
+        return;
+    };
     let answer = run(
         &mut shop,
         UPSERT,
@@ -154,7 +165,9 @@ fn a_checksum_is_the_md5_of_the_bytes_crlf_and_empty_files_too() {
 
 #[test]
 fn an_upsert_on_the_main_theme_is_an_overlay_the_directory_never_sees() {
-    let (mut shop, root) = shop_with_theme("overlay");
+    let Some((mut shop, root)) = shop_with_theme("overlay") else {
+        return;
+    };
     let before = snapshot(&root);
     assert!(
         super::storefront_overlay(&shop).is_none(),
@@ -227,7 +240,9 @@ fn an_upsert_on_the_main_theme_is_an_overlay_the_directory_never_sees() {
 
 #[test]
 fn a_refused_file_writes_nothing() {
-    let (mut shop, root) = shop_with_theme("refused");
+    let Some((mut shop, root)) = shop_with_theme("refused") else {
+        return;
+    };
     let id = "gid://shopify/OnlineStoreTheme/1";
     for (files, code, field) in [
         (
@@ -299,7 +314,9 @@ const CREATE: &str = "mutation($source: URL!, $name: String, $role: ThemeRole) {
 
 #[test]
 fn a_theme_is_created_from_a_zip_duplicated_published_and_deleted() {
-    let (mut shop, root) = shop_with_theme("lifecycle");
+    let Some((mut shop, root)) = shop_with_theme("lifecycle") else {
+        return;
+    };
     let archive = zip::stored(&[
         ("comfort/layout/theme.liquid", b"<html><head>{{ content_for_header }}</head><body>Comfort {{ content_for_layout }}</body></html>"),
         ("comfort/templates/index.liquid", b"home"),
@@ -431,7 +448,9 @@ fn a_theme_is_not_created_from_what_is_no_theme() {
 
 #[test]
 fn the_local_theme_is_named_by_its_settings_schema() {
-    let (mut shop, root) = shop_with_theme("name");
+    let Some((mut shop, root)) = shop_with_theme("name") else {
+        return;
+    };
     std::fs::write(
         root.join("config/settings_schema.json"),
         r#"[{"name": "theme_info", "theme_name": "Dawn", "theme_version": "15.0.0"}]"#,
@@ -453,7 +472,9 @@ fn the_local_theme_is_named_by_its_settings_schema() {
 
 #[test]
 fn theme_webhooks_carry_the_rest_theme() {
-    let (mut shop, root) = shop_with_theme("webhooks");
+    let Some((mut shop, root)) = shop_with_theme("webhooks") else {
+        return;
+    };
     run(
         &mut shop,
         "mutation { themeUpdate(id: \"gid://shopify/OnlineStoreTheme/1\", input: {name: \"Renamed\"}) { theme { id } userErrors { message } } }",
@@ -485,7 +506,9 @@ fn theme_webhooks_carry_the_rest_theme() {
 /// reset: nothing in the shop could be published to serve it again.
 #[test]
 fn the_local_theme_cannot_be_deleted_even_when_another_is_published() {
-    let (mut shop, root) = shop_with_theme("delete-local");
+    let Some((mut shop, root)) = shop_with_theme("delete-local") else {
+        return;
+    };
     let duplicated = run(
         &mut shop,
         "mutation { themeDuplicate(id: \"gid://shopify/OnlineStoreTheme/1\") { newTheme { id } userErrors { message } } }",
@@ -598,7 +621,9 @@ fn a_source_over_50_mb_is_refused_not_cut() {
 /// system could read as a path (a drive, a stream, NUL), are refused on every system.
 #[test]
 fn no_file_outside_the_theme_is_read_whatever_the_separator() {
-    let (mut shop, root) = shop_with_theme("separators");
+    let Some((mut shop, root)) = shop_with_theme("separators") else {
+        return;
+    };
     let secret = root
         .parent()
         .unwrap()
@@ -671,7 +696,9 @@ fn no_file_outside_the_theme_is_read_whatever_the_separator() {
 /// only the files of the page are read now.
 #[test]
 fn a_page_of_theme_files_reads_only_its_files() {
-    let (mut shop, root) = shop_with_theme("page-reads");
+    let Some((mut shop, root)) = shop_with_theme("page-reads") else {
+        return;
+    };
     let total = snapshot(&root)
         .iter()
         .filter(|(path, _)| !path.starts_with('.'))
@@ -716,7 +743,9 @@ fn a_page_of_theme_files_reads_only_its_files() {
 /// its files.
 #[test]
 fn the_overlay_of_a_published_theme_shares_its_bytes() {
-    let (mut shop, root) = shop_with_theme("overlay-shares");
+    let Some((mut shop, root)) = shop_with_theme("overlay-shares") else {
+        return;
+    };
     let duplicated = run(
         &mut shop,
         "mutation { themeDuplicate(id: \"gid://shopify/OnlineStoreTheme/1\") { newTheme { id } userErrors { message } } }",

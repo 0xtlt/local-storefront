@@ -502,9 +502,16 @@ fn every_field(type_name: &str, depth: usize) -> String {
 
 #[test]
 fn the_queries_of_the_platform_answer_every_main_field_without_a_default() {
-    let mut shop = shop();
     let root =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../theme/tests/fixtures/theme");
+    if !root.exists() {
+        eprintln!(
+            "skipped: {} is absent outside the workspace",
+            root.display()
+        );
+        return;
+    }
+    let mut shop = shop();
     crate::domains::themes::attach(&mut shop, &root);
     existing_script_tag(&mut shop, "https://js.example.org/a.js");
     for mutation in [

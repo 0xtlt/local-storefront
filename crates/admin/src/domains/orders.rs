@@ -1275,7 +1275,7 @@ pub struct PlacedOrder<'a> {
     /// The name of the payment method chosen: the gateway of the transaction.
     pub payment: Option<&'a str>,
     /// The metafields of the cart (those the checkout UI extensions wrote): the ones an ORDER
-    /// definition copies become the order's ([`copy_cart_metafields`]).
+    /// definition copies become the order's (`copy_cart_metafields`).
     pub metafields: &'a [crate::checkout_bridge::Metafield],
 }
 
@@ -1810,7 +1810,7 @@ pub fn line_items(state: &ShopState, order: &str) -> Vec<String> {
 
 /// What happens when the shop's clock passes a date: the payment schedules that came due fire
 /// `payment_schedules/due` ([`payments::tick`]), the store credit that expired leaves its
-/// account ([`store_credit::tick`]), the days Shopify Payments processed are paid out
+/// account (`store_credit::tick`), the days Shopify Payments processed are paid out
 /// ([`shopify_payments::tick`]). Runs before every request of the Admin API,
 /// and when the clock is moved (`POST /__lsf/admin/clock`).
 pub fn tick(state: &mut ShopState) {

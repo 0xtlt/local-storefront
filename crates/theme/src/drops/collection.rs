@@ -17,7 +17,7 @@ use crate::render::cost;
 use crate::site::Request;
 
 /// The sort orders offered on collection pages: `(value, key of its name)`, the nine of
-/// Shopify's `collection.sort_options` (https://shopify.dev/docs/api/liquid/objects/collection),
+/// Shopify's `collection.sort_options` (<https://shopify.dev/docs/api/liquid/objects/collection>),
 /// the key under `shopify.collections.sorting`. `?sort_by=most-relevant` keeps the collection's
 /// own order.
 pub const SORT_OPTIONS: [(&str, &str); 9] = [
