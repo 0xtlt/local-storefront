@@ -1245,12 +1245,12 @@ type = "function"
 
     #[test]
     fn an_app_discount_of_the_admin_api_is_in_the_checkout_configuration() {
-        use lsf_app::admin::domains::{app as admin_app, content};
-        use lsf_app::admin::state::{ShopState, value};
+        use lsf_admin::domains::{app as admin_app, content};
+        use lsf_admin::state::{ShopState, value};
         use lsf_core::store::load::{DataSource, LoadOptions, load, load_with_overlays};
 
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tests/fixtures");
-        let shopify_app = lsf_app::admin::app_config::AdminApp::from(
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../admin/tests/fixtures");
+        let shopify_app = lsf_admin::app_config::AdminApp::from(
             &lsf_app::config::load(&fixtures.join("admin-app")).unwrap(),
         );
         let source = DataSource::Directory(fixtures.join("rich"));
@@ -1285,14 +1285,14 @@ type = "function"
             "ownerType": "DISCOUNT",
         })));
 
-        let overlay = lsf_app::admin::sync::overlay(&state, &store).expect("an overlay");
+        let overlay = lsf_admin::sync::overlay(&state, &store).expect("an overlay");
         let (synced, diagnostics) =
             load_with_overlays(&source, &LoadOptions::default(), &[overlay]);
         assert!(!diagnostics.has_errors(), "{diagnostics}");
         let config = config_from_store(&synced);
         assert_eq!(config.discounts.len(), 3);
         let created = &config.discounts[2];
-        let number = lsf_app::admin::state::parse_gid(&id).unwrap().1;
+        let number = lsf_admin::state::parse_gid(&id).unwrap().1;
         assert_eq!(created.id, Some(number));
         assert_eq!(
             (created.function.as_str(), created.title.as_str()),

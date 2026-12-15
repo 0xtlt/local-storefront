@@ -8,12 +8,12 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use chrono::Utc;
-use lsf_app::admin::api::samples::ShopSamples;
-use lsf_app::admin::state::ShopState;
-use lsf_app::admin::version::ApiVersion;
-use lsf_app::admin::webhooks::samples::Samples;
-use lsf_app::admin::webhooks::subscriptions::{is_local_http, off_machine_with};
-use lsf_app::admin::webhooks::{
+use lsf_admin::api::samples::ShopSamples;
+use lsf_admin::state::ShopState;
+use lsf_admin::version::ApiVersion;
+use lsf_admin::webhooks::samples::Samples;
+use lsf_admin::webhooks::subscriptions::{is_local_http, off_machine_with};
+use lsf_admin::webhooks::{
     API_VERSION, Delivery, DeliveryFilter, DeliveryOptions, DeliveryState, Trigger, Webhooks,
     topics,
 };
@@ -141,7 +141,7 @@ fn sample_records(
         crate::output::print_diagnostics(&diagnostics);
         return Err("the store data has errors (see above)".to_string());
     }
-    let admin_app = app.map(lsf_app::admin::app_config::AdminApp::from);
+    let admin_app = app.map(lsf_admin::app_config::AdminApp::from);
     Ok(ShopSamples(ShopState::seeded(&store, admin_app.as_ref())))
 }
 
@@ -203,7 +203,7 @@ fn trigger(
         .map(|app| app.config.clone())
         .unwrap_or_default();
     let (secret, source) =
-        lsf_app::admin::auth::client_secret(args.client_secret.as_deref(), app_dir.as_deref());
+        lsf_admin::auth::client_secret(args.client_secret.as_deref(), app_dir.as_deref());
     let dotenv = app_dir.as_ref().map(|dir| dir.join(".env"));
     let refusal_hint = source.refusal(&secret, dotenv.as_deref());
     let samples = sample_records(theme, data, previews, app_dir.as_deref(), app.as_ref())?;
@@ -213,7 +213,7 @@ fn trigger(
     else {
         return Err(format!(
             "lsf does not build the payload of `{topic}`: it builds {}",
-            lsf_app::admin::webhooks::payload::BUILT_TOPICS.join(", ")
+            lsf_admin::webhooks::payload::BUILT_TOPICS.join(", ")
         ));
     };
     // As Shopify's: a triggered webhook is not retried. One the backend refuses says which
@@ -245,7 +245,7 @@ fn trigger(
     });
     if ids.is_empty() {
         // An `[[events.subscription]]` of the same resource: an Event, not a webhook.
-        let events: Vec<&str> = lsf_app::admin::webhooks::events::topic_action(topic)
+        let events: Vec<&str> = lsf_admin::webhooks::events::topic_action(topic)
             .map(|(resource, _)| {
                 config
                     .event_subscriptions

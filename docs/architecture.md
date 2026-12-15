@@ -119,13 +119,14 @@ Its design, and what each supported Shopify API release changes, are in
 sandboxed frame (`sandbox.html`; its scripts are classic scripts, since the frame has an opaque
 origin and cannot load modules). They need no build step.
 
-### `admin`
+### `admin` (`lsf-admin`)
 
-The GraphQL Admin API of a shop seeded from the store data, in the versions of `admin::version`
-(their schemas in `schemas/admin/`), the OAuth endpoints, the webhooks of the app, and the sync
-that writes what the backend changed back into the store data. It reads the app and the
-checkout's types directly. Its design, and what each module owns, are in
-`crates/app/docs/admin/design.md`.
+The standalone `lsf-admin` crate (`crates/admin`, re-exported as `lsf_app::admin`) provides the
+GraphQL Admin API of a shop seeded from the store data, in the versions of `lsf_admin::version`
+(their schemas in `crates/admin/schemas/admin/`), the OAuth endpoints, the webhooks of the app,
+and the sync that writes what the backend changed back into the store data, without depending on
+`wasmtime` or `oxc`. Its design, and what each module owns, are in
+`crates/admin/docs/admin/design.md`.
 
 Tests: the unit tests, and `tests/` against the fixture apps (`tests/fixtures/app`: Rust
 Functions whose `dist/function.wasm` is committed and two built UI extensions,
@@ -180,10 +181,10 @@ Tests: unit tests next to the code; `tests/golden.rs` formats the cases of
 | `home` | `--app`: the home page (`/` of `lsf app dev`, `/__lsf/checkouts`) and the notices that say why a scenario did not open: HTML in the look of the checkout, drawn from the JSON of `?format=json`. `home_check` runs the Functions of every scenario for it (`/__lsf/checkouts/check`), as `lsf app check` does. |
 | `checkout` | `--app`: the pages at `/checkouts/cn/<token>`, `/checkout?scenario=<name>`, the operations the page sends, the files of the page and of the extensions. What the buyer chose is in the session (`SessionEntry::checkout`), next to the cart they share with the theme. The options, the mapping from the store data to `lsf_app::checkout::CheckoutConfig` and the build of the Functions are in `src/checkout.rs`. `checkout_account` logs the checkout in as a customer of the data. |
 | `customer_account` | `--app`: the customer account where the app's customer account UI extensions render (`/account`, its orders, its profile, the full pages of extensions), in place of `account`. |
-| `admin` | `--app`: `lsf_app::admin::AdminApi`, built from the store data and the app, routed before the storefront and the checkout: the GraphQL Admin API, OAuth, lsf's admin, `/__lsf/admin`, `/__lsf/webhooks`, the Partner API. It prints the `admin:` lines at start. |
+| `admin` | `--app`: `lsf_admin::api::AdminApi`, built from the store data and the app, routed before the storefront and the checkout: the GraphQL Admin API, OAuth, lsf's admin, `/__lsf/admin`, `/__lsf/webhooks`, the Partner API. It prints the `admin:` lines at start. |
 | `store_sync` | What the backend changes in the default shop of the Admin API shows in the storefront and the checkout: the store is built again from the files with those changes on top, on the next request that reads it. |
 | `polaris` | `/__lsf/cdn/<path>` and `/__lsf/polaris`: Polaris for the app's pages in lsf's admin, a redirect to Shopify's CDN (`online`) or the copy in the binary (`offline`, `assets/shopify-cdn/`). |
-| `app_proxy` | `--app` with an `[app_proxy]`: `/<prefix>/<subpath>` and below (a locale prefix too), routed after `/__lsf` and `/cdn` and before the theme's pages, forwarded with `ureq` to the backend from the blocking thread of the request, the query signed with `lsf_app::admin::auth::app_proxy_signature` and the client secret of the Admin API, the headers as Shopify forwards and strips them. An answer in `application/liquid` is rendered by `Renderer::render_source` of `lsf-theme`, as a Liquid template inside the theme's layout. While the default shop has the app uninstalled (`ServerState::app_uninstalled`), nothing is forwarded: the storefront answers the path (the theme's `404` page) with `X-LSF-Reason`. |
+| `app_proxy` | `--app` with an `[app_proxy]`: `/<prefix>/<subpath>` and below (a locale prefix too), routed after `/__lsf` and `/cdn` and before the theme's pages, forwarded with `ureq` to the backend from the blocking thread of the request, the query signed with `lsf_admin::auth::app_proxy_signature` and the client secret of the Admin API, the headers as Shopify forwards and strips them. An answer in `application/liquid` is rendered by `Renderer::render_source` of `lsf-theme`, as a Liquid template inside the theme's layout. While the default shop has the app uninstalled (`ServerState::app_uninstalled`), nothing is forwarded: the storefront answers the path (the theme's `404` page) with `X-LSF-Reason`. |
 | `../profile` | Shared by `lsf profile` and `/__lsf/profile`: renders a page several times with the profiler, keeps the render in the middle, and writes it as a tree of text or in the format of speedscope, in time or in points. `lsf-theme` adds the frames Liquid does not know (`render`, a JSON template, `section <id>`, `block <key>`) and the costs (`render/cost`): the objects charge for what they load where they are created. |
 | `speedscope` | The viewer of flame graphs, served from the binary for `/__lsf/profile?...&html=1`. Its files are in `assets/speedscope/`, with their licenses. |
 | `timing` | The `Server-Timing` header of each response, and the render times `/__lsf/timings` adds up: a histogram per template, per section and per theme block, so that they take the same room after a million pages. |

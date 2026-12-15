@@ -155,9 +155,9 @@ fn is_admin_path(path: &str) -> bool {
         || under("/__lsf/admin")
         || under("/__lsf/webhooks")
         || under("/__lsf/polaris")
-        || under(lsf_app::admin::graphiql::PATH)
+        || under(lsf_admin::graphiql::PATH)
         || path.starts_with(super::polaris::PREFIX)
-        || lsf_app::admin::partner::parse_path(path).is_some()
+        || lsf_admin::partner::parse_path(path).is_some()
 }
 
 /// The control endpoints of the checkout: its state, its home page, the files of its extensions.

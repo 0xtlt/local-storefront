@@ -141,7 +141,7 @@ pub struct ServerState {
     /// Held while the store is built: from the files (`reload`), or with what the Admin API
     /// changed (`store_sync`). One build at a time, each swapped into `loaded` whole.
     rebuilding: Mutex<()>,
-    /// The count of the Admin API's changes ([`lsf_app::admin::api::AdminApi::store_changes`]) the
+    /// The count of the Admin API's changes ([`lsf_admin::api::AdminApi::store_changes`]) the
     /// store was last brought up to date with.
     admin_changes: AtomicU64,
     last_check: Mutex<Instant>,
@@ -314,13 +314,13 @@ impl ServerState {
         // What lsf's admin links to: the storefront and the checkout this server runs.
         let mut previews = Vec::new();
         if app.has_theme() {
-            previews.push(lsf_app::admin::api::Preview {
+            previews.push(lsf_admin::api::Preview {
                 label: "Online Store".to_string(),
                 path: "/".to_string(),
             });
         }
         if options.checkout.is_some() {
-            previews.push(lsf_app::admin::api::Preview {
+            previews.push(lsf_admin::api::Preview {
                 label: "Checkout".to_string(),
                 path: "/__lsf/checkouts".to_string(),
             });
@@ -1020,10 +1020,10 @@ pub const UPLOAD_BODY_LIMIT: usize = (1 << 30) + (1 << 20);
 
 /// The largest body of `PUT /__lsf/admin/sources`: room for a source over 50 MB, for a test of
 /// `ZIP_TOO_LARGE`.
-pub const SOURCE_BODY_LIMIT: usize = lsf_app::admin::sources::MAX_SOURCE_BYTES + (1 << 20);
+pub const SOURCE_BODY_LIMIT: usize = lsf_admin::sources::MAX_SOURCE_BYTES + (1 << 20);
 
 fn body_limit(path: &str) -> usize {
-    if path.starts_with(lsf_app::admin::domains::app::uploads::UPLOADS_PATH) {
+    if path.starts_with(lsf_admin::domains::app::uploads::UPLOADS_PATH) {
         UPLOAD_BODY_LIMIT
     } else if path == "/__lsf/admin/sources" {
         SOURCE_BODY_LIMIT

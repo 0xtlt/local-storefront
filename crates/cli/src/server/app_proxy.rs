@@ -33,7 +33,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use lsf_app::admin::webhooks::{AppUrls, Destination, resolve_uri};
+use lsf_admin::webhooks::{AppUrls, Destination, resolve_uri};
 use lsf_app::config::AppConfig;
 use lsf_core::Store;
 use lsf_theme::render::Target;
@@ -349,7 +349,7 @@ struct Shopify<'a> {
 /// The query the backend receives: the request's, as given, then `shop`,
 /// `logged_in_customer_id` (empty when no customer is logged in), `path_prefix`, `timestamp`
 /// and `signature`, in the order of shopify.dev's example. The signature is the one of
-/// `lsf_app::admin::auth::app_proxy_signature`, over every other parameter.
+/// `lsf_admin::auth::app_proxy_signature`, over every other parameter.
 fn signed_query(query: &[(String, String)], shopify: &Shopify<'_>) -> Vec<(String, String)> {
     let mut signed = query.to_vec();
     signed.push(("shop".to_string(), shopify.shop.to_string()));
@@ -362,8 +362,7 @@ fn signed_query(query: &[(String, String)], shopify: &Shopify<'_>) -> Vec<(Strin
     ));
     signed.push(("path_prefix".to_string(), shopify.path_prefix.to_string()));
     signed.push(("timestamp".to_string(), shopify.timestamp.to_string()));
-    let signature =
-        lsf_app::admin::auth::app_proxy_signature(shopify.secret, signed.iter().cloned());
+    let signature = lsf_admin::auth::app_proxy_signature(shopify.secret, signed.iter().cloned());
     signed.push(("signature".to_string(), signature));
     signed
 }

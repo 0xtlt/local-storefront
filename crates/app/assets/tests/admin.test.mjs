@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FakeEvent } from './fake-dom.mjs';
 import { APP, LAUNCH, adminConfig, adminPage, plain, settle, tick } from './admin-harness.mjs';
-import { adminHref, appPathOf, searchQuery } from '../admin/admin.js';
+import { adminHref, appPathOf, searchQuery } from '../../../admin/assets/admin/admin.js';
 
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
 

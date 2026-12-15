@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use lsf_app::admin::api::ThrottleSetting;
+use lsf_admin::api::ThrottleSetting;
 use lsf_core::theme::Revalidate;
 
 use crate::app::App;
@@ -571,7 +571,7 @@ pub fn run(
             throttle: ThrottleSetting::parse(&args.admin_throttle)
                 .map_err(|problem| format!("--admin-throttle: {problem}"))?,
             versions: match &args.admin_versions {
-                Some(list) => lsf_app::admin::version::Served::parse(list)
+                Some(list) => lsf_admin::version::Served::parse(list)
                     .map_err(|problem| format!("--admin-versions: {problem}"))?,
                 None => Default::default(),
             },
@@ -579,7 +579,7 @@ pub fn run(
             sources: args.admin_sources.clone(),
             pricing: match &args.pricing_plans {
                 Some(path) => Some((
-                    lsf_app::admin::domains::app::pricing::Pricing::read(path)
+                    lsf_admin::domains::app::pricing::Pricing::read(path)
                         .map_err(|problem| format!("--pricing-plans: {problem}"))?,
                     path.clone(),
                 )),

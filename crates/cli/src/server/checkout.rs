@@ -739,7 +739,7 @@ fn price_with(
     config.code_discounts = super::admin::code_discounts(
         state,
         store,
-        &lsf_app::admin::domains::app::code_discounts::Buyer {
+        &lsf_admin::domains::app::code_discounts::Buyer {
             customer_id: session.customer_id,
             email: checkout.email.as_deref(),
         },
@@ -997,14 +997,14 @@ fn compute(
     // `checkouts/update` when it changes.
     if state.admin.is_some() {
         let attributes = super::admin::pairs(&session.cart_attributes);
-        let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(&result);
+        let bridge_result = lsf_admin::checkout_bridge::CheckoutResult::from(&result);
         let bridge_address = checkout
             .shipping_address
             .as_ref()
-            .map(lsf_app::admin::checkout_bridge::Address::from);
+            .map(lsf_admin::checkout_bridge::Address::from);
         super::admin::record_checkout(
             state,
-            &lsf_app::admin::domains::checkouts::Checkout {
+            &lsf_admin::domains::checkouts::Checkout {
                 cart_token: &session.cart_token,
                 generation: basis.placed,
                 result: &bridge_result,
@@ -2183,7 +2183,7 @@ fn code_refused(
     state: &ServerState,
     incoming: &Incoming,
     id: &str,
-    refused: &lsf_app::admin::domains::app::code_discounts::Refused,
+    refused: &lsf_admin::domains::app::code_discounts::Refused,
 ) -> Reply {
     let mut computed = match compute(state, id, incoming, BuyerJourneyStep::Completion) {
         Ok(computed) => computed,
@@ -2221,21 +2221,21 @@ fn record_in_admin(
     processed_at: chrono::DateTime<chrono::Utc>,
 ) -> Option<
     Result<
-        lsf_app::admin::domains::orders::RecordedOrder,
-        lsf_app::admin::domains::app::code_discounts::Refused,
+        lsf_admin::domains::orders::RecordedOrder,
+        lsf_admin::domains::app::code_discounts::Refused,
     >,
 > {
     let admin = state.admin.as_ref()?;
-    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(result);
+    let bridge_result = lsf_admin::checkout_bridge::CheckoutResult::from(result);
     let bridge_address = checkout
         .shipping_address
         .as_ref()
-        .map(lsf_app::admin::checkout_bridge::Address::from);
-    let bridge_metafields: Vec<lsf_app::admin::checkout_bridge::Metafield> =
+        .map(lsf_admin::checkout_bridge::Address::from);
+    let bridge_metafields: Vec<lsf_admin::checkout_bridge::Metafield> =
         checkout.metafields.iter().map(Into::into).collect();
     admin
         .api
-        .record_order(&lsf_app::admin::domains::orders::PlacedOrder {
+        .record_order(&lsf_admin::domains::orders::PlacedOrder {
             id: None,
             number: Some(number),
             processed_at,
@@ -2263,16 +2263,16 @@ fn record_review_in_admin(
     processed_at: chrono::DateTime<chrono::Utc>,
 ) -> Option<(String, String)> {
     let admin = state.admin.as_ref()?;
-    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(result);
+    let bridge_result = lsf_admin::checkout_bridge::CheckoutResult::from(result);
     let bridge_address = checkout
         .shipping_address
         .as_ref()
-        .map(lsf_app::admin::checkout_bridge::Address::from);
-    let bridge_metafields: Vec<lsf_app::admin::checkout_bridge::Metafield> =
+        .map(lsf_admin::checkout_bridge::Address::from);
+    let bridge_metafields: Vec<lsf_admin::checkout_bridge::Metafield> =
         checkout.metafields.iter().map(Into::into).collect();
     admin
         .api
-        .record_review_draft(&lsf_app::admin::domains::orders::PlacedOrder {
+        .record_review_draft(&lsf_admin::domains::orders::PlacedOrder {
             id: None,
             number: None,
             processed_at,
@@ -2320,9 +2320,9 @@ fn asset(file: &str) -> Reply {
 /// reaches the page: the page asks here. No CORS, as for the bundles: the page is on lsf's
 /// origin, and a page of another origin cannot read the token.
 ///
-/// [`ExtensionClaims`]: lsf_app::admin::auth::session_token::ExtensionClaims
+/// [`ExtensionClaims`]: lsf_admin::auth::session_token::ExtensionClaims
 fn extension_session_token(state: &ServerState, incoming: &Incoming, handle: &str) -> Reply {
-    use lsf_app::admin::auth::session_token::{self, Claims, ExtensionClaims};
+    use lsf_admin::auth::session_token::{self, Claims, ExtensionClaims};
     let options = options(state);
     let app = match state.load_app(&options.app_dir) {
         Ok(app) => app,
@@ -2336,11 +2336,11 @@ fn extension_session_token(state: &ServerState, incoming: &Incoming, handle: &st
     let (secret, client_id) = match &state.admin {
         Some(admin) => (admin.secret.clone(), admin.api.client_id().to_string()),
         None => (
-            lsf_app::admin::auth::client_secret(None, Some(&options.app_dir)).0,
+            lsf_admin::auth::client_secret(None, Some(&options.app_dir)).0,
             app.client_id
                 .as_deref()
                 .filter(|id| !id.is_empty())
-                .unwrap_or(lsf_app::admin::app_config::LOCAL_CLIENT_ID)
+                .unwrap_or(lsf_admin::app_config::LOCAL_CLIENT_ID)
                 .to_string(),
         ),
     };

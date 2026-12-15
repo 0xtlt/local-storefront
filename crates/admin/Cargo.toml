@@ -1,0 +1,83 @@
+[package]
+name = "lsf-admin"
+description = "Local Shopify GraphQL Admin API, OAuth, webhooks, and store sync built on lsf-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["network", "embedded-ui"]
+# HTTP webhook delivery workers and remote URL source prefetching (`ureq` + `rustls`).
+network = ["dep:ureq"]
+# Embedded admin preview UI (`assets/admin/*`) and offline GraphiQL (`assets/graphiql/*`).
+embedded-ui = []
+
+[dependencies]
+lsf-core.workspace = true
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# `serde`: the dates of the webhook log, in RFC 3339.
+chrono = { workspace = true, features = ["serde"] }
+chrono-tz.workspace = true
+base64.workspace = true
+# The `regex` validation of metafield definitions (Shopify supports RE2, which `regex` follows).
+regex.workspace = true
+toml = "0.9"
+# Parses the schema SDL of the Admin API and Partner API. The queries of the Admin API have a
+# parser of their own (`graphql::parse`), which keeps what graphql-ruby's errors report: see
+# `docs/admin/design.md`.
+graphql-parser = "0.4"
+# Decompresses the embedded schema of the Admin API (`schemas/admin/<version>/admin.graphql.br`).
+brotli = { version = "9", default-features = false, features = ["std"] }
+# The HMACs Shopify signs OAuth redirects, session tokens and webhooks (`X-Shopify-Hmac-Sha256`)
+# with, as the `hmac_sha256` filter of lsf-theme signs.
+hmac = "0.13"
+sha2 = "0.11"
+# The query strings and form bodies of the OAuth endpoints.
+form_urlencoded = "1"
+# The ZIP archive of a theme (`themeCreate`): its entries are deflated.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Optional HTTP client for webhook delivery workers and remote source prefetching (`network`).
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"], optional = true }
+
+[[test]]
+name = "api"
+required-features = ["network", "embedded-ui"]
+
+[[test]]
+name = "app_api"
+required-features = ["network"]
+
+[[test]]
+name = "catalog"
+required-features = ["network"]
+
+[[test]]
+name = "customers"
+required-features = ["network"]
+
+[[test]]
+name = "embedded"
+required-features = ["embedded-ui"]
+
+[[test]]
+name = "events"
+required-features = ["network"]
+
+[[test]]
+name = "orders"
+required-features = ["network"]
+
+[[test]]
+name = "payments"
+required-features = ["network"]
+
+[[test]]
+name = "pricing"
+required-features = ["network", "embedded-ui"]
+
+[[test]]
+name = "subscriptions"
+required-features = ["network"]

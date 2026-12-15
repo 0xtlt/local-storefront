@@ -930,12 +930,12 @@ pub const OVERLAY_FILE: &str = "(request body)";
 /// The name diagnostics use for data loaded from [`DataSource::Json`].
 pub const JSON_SOURCE_FILE: &str = "(json)";
 
-/// The name of the overlay of what the Admin API changed (`lsf_app::admin::sync`).
+/// The name of the overlay of what the Admin API changed (`lsf_admin::sync`).
 pub const ADMIN_OVERLAY_FILE: &str = "(admin api)";
 
 /// Data applied on top of the files: the entities it removes, then the entities it adds or
 /// replaces. The data of a session (`PUT /__lsf/session`) is one, and so are the changes the
-/// Admin API made to the store (`lsf_app::admin::sync`), which the session's data then goes on top of.
+/// Admin API made to the store (`lsf_admin::sync`), which the session's data then goes on top of.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Overlay {
     /// What diagnostics name the overlay instead of a file: [`OVERLAY_FILE`] for a session's

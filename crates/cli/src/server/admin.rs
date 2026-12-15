@@ -7,13 +7,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use lsf_app::admin::api::{AdminApi, AdminOptions, HttpRequest, ThrottleSetting};
-use lsf_app::admin::auth::SecretSource;
-use lsf_app::admin::domains::app::code_discounts;
-use lsf_app::admin::domains::checkouts;
-use lsf_app::admin::state::ShopState;
-use lsf_app::admin::version::Served;
-use lsf_app::admin::webhooks::DeliveryOptions;
+use lsf_admin::api::{AdminApi, AdminOptions, HttpRequest, ThrottleSetting};
+use lsf_admin::auth::SecretSource;
+use lsf_admin::domains::app::code_discounts;
+use lsf_admin::domains::checkouts;
+use lsf_admin::state::ShopState;
+use lsf_admin::version::Served;
+use lsf_admin::webhooks::DeliveryOptions;
 use lsf_core::Store;
 
 use super::reply::Reply;
@@ -44,7 +44,7 @@ pub struct AdminSettings {
     /// `--pricing-plans <file>` (`LSF_PRICING_PLANS`): the plans of the app's managed pricing,
     /// read from the file.
     pub pricing: Option<(
-        lsf_app::admin::domains::app::pricing::Pricing,
+        lsf_admin::domains::app::pricing::Pricing,
         std::path::PathBuf,
     )>,
 }
@@ -75,9 +75,9 @@ impl Admin {
             .and_then(|dir| {
                 lsf_app::config::load_with_config(dir, settings.app_config.as_deref()).ok()
             })
-            .map(lsf_app::admin::app_config::AdminApp::from);
+            .map(lsf_admin::app_config::AdminApp::from);
         let (secret, secret_source) =
-            lsf_app::admin::auth::client_secret(settings.client_secret.as_deref(), app_dir);
+            lsf_admin::auth::client_secret(settings.client_secret.as_deref(), app_dir);
         let secret_file = app_dir.map(|dir| dir.join(".env"));
         let api = AdminApi::new(
             store,
@@ -96,10 +96,10 @@ impl Admin {
         )
         .with_webhook_dispatcher()
         .with_versions(settings.versions.clone())
-        .with_fetch(lsf_app::admin::sources::FetchOptions {
+        .with_fetch(lsf_admin::sources::FetchOptions {
             allow_local: settings.fetch_local,
         })
-        .with_sources(lsf_app::admin::sources::Stubs::configured(
+        .with_sources(lsf_admin::sources::Stubs::configured(
             settings.sources.iter().cloned(),
         ))
         .with_theme(theme.to_path_buf())
@@ -132,7 +132,7 @@ impl Admin {
 
     /// lsf's admin links to these pages of the server, in a new tab: the storefront and the
     /// checkout it runs.
-    pub fn with_previews(mut self, previews: Vec<lsf_app::admin::api::Preview>) -> Admin {
+    pub fn with_previews(mut self, previews: Vec<lsf_admin::api::Preview>) -> Admin {
         self.api = self.api.with_previews(previews);
         self
     }
@@ -169,7 +169,7 @@ impl Admin {
         lines.push(format!("        client secret: {}", self.secret_line()));
         lines.push(format!(
             "        GraphiQL: {origin}{}   (queries in the browser, the token filled in)",
-            lsf_app::admin::graphiql::PATH
+            lsf_admin::graphiql::PATH
         ));
         let mut webhooks = self.api.webhooks().summary();
         if let Some(app) = self.api.app()
@@ -235,7 +235,7 @@ impl Admin {
             .unwrap_or_else(|| self.api.client_id().to_string());
         let config_file = self.api.app().map_or(
             "shopify.app.toml",
-            lsf_app::admin::app_config::AdminApp::config_file_name,
+            lsf_admin::app_config::AdminApp::config_file_name,
         );
         Some(format!(
             "pricing: {} ({source}): {origin}/admin/charges/{key}/pricing_plans   (managed pricing: the Billing API creates no charge{})",
@@ -255,12 +255,12 @@ impl Admin {
     pub fn partner_banner(&self, origin: &str) -> Option<String> {
         self.api.pricing()?;
         let client_id = self.api.client_id();
-        let id = lsf_app::admin::partner::partner_id(client_id);
+        let id = lsf_admin::partner::partner_id(client_id);
         Some(format!(
             "partner: {}   (Partner API: activeSubscription and events of gid://shopify/App/{}; token {})",
-            lsf_app::admin::partner::endpoint(origin, id),
-            lsf_app::admin::domains::app::app_id(self.api.app()),
-            lsf_app::admin::partner::token(client_id),
+            lsf_admin::partner::endpoint(origin, id),
+            lsf_admin::domains::app::app_id(self.api.app()),
+            lsf_admin::partner::token(client_id),
         ))
     }
 
@@ -288,9 +288,9 @@ pub fn route(state: &ServerState, incoming: &Incoming) -> Option<Reply> {
         || path.starts_with("/__lsf/admin/")
         || path == "/__lsf/webhooks"
         || path.starts_with("/__lsf/webhooks/")
-        || path.trim_end_matches('/') == lsf_app::admin::graphiql::PATH
+        || path.trim_end_matches('/') == lsf_admin::graphiql::PATH
         // The Partner API: `/{partner_id}/api/{version}/graphql.json`.
-        || lsf_app::admin::partner::parse_path(path).is_some();
+        || lsf_admin::partner::parse_path(path).is_some();
     if !ours {
         return None;
     }
@@ -320,7 +320,7 @@ pub fn route(state: &ServerState, incoming: &Incoming) -> Option<Reply> {
 }
 
 /// Reports a change of a storefront cart to the default shop of the Admin API: `carts/create`
-/// for a cart that had nothing, `carts/update` after (see `lsf_app::admin::domains::checkouts`).
+/// for a cart that had nothing, `carts/update` after (see `lsf_admin::domains::checkouts`).
 /// Nothing without the Admin API.
 pub fn record_cart(state: &ServerState, token: &str, session: &lsf_core::Session) {
     if state.admin.is_none() {

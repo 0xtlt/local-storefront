@@ -46,36 +46,62 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn admin_module_has_zero_checkout_or_config_imports() {
-    let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let admin_mod = src_dir.join("admin.rs");
-    assert!(admin_mod.is_file(), "expected src/admin.rs to exist");
-    let admin_dir = src_dir.join("admin");
-    let mut files = vec![admin_mod];
-    collect_rs_files(&admin_dir, &mut files);
-    assert!(files.len() > 1, "expected Rust files under src/admin");
+fn admin_crate_has_zero_checkout_wasmtime_or_oxc_references() {
+    let admin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../admin");
+    let cargo_toml = std::fs::read_to_string(admin_root.join("Cargo.toml"))
+        .expect("read crates/admin/Cargo.toml");
+    for forbidden in [
+        "lsf-app",
+        "wasmtime",
+        "oxc",
+        "shopify_function_trampoline",
+        "rmp-serde",
+        "wasmparser",
+        "wasm-encoder",
+        "git =",
+    ] {
+        assert!(
+            !cargo_toml.contains(forbidden),
+            "crates/admin/Cargo.toml must not reference `{forbidden}`"
+        );
+    }
+
+    let admin_src = admin_root.join("src");
+    let mut files = Vec::new();
+    collect_rs_files(&admin_src, &mut files);
+    assert!(
+        files.len() > 1,
+        "expected Rust files under crates/admin/src"
+    );
 
     let mut violations = Vec::new();
     for file in files {
         let content = std::fs::read_to_string(&file).expect("read admin source file");
         for (index, line) in content.lines().enumerate() {
-            if line.contains("crate::checkout") || line.contains("crate::config") {
+            if line.contains("crate::checkout::")
+                || line.contains("crate::config::")
+                || line.contains("lsf_app")
+            {
                 violations.push(format!("{}:{}: {}", file.display(), index + 1, line.trim()));
             }
         }
     }
     assert!(
         violations.is_empty(),
-        "found forbidden crate::checkout / crate::config references inside src/admin.rs / src/admin:\n{}",
+        "found forbidden checkout/config/lsf_app references inside crates/admin/src:\n{}",
         violations.join("\n")
     );
 }
 
 #[test]
 fn admin_app_from_config_app_matches_admin_app_load() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    for fixture in ["app", "admin-app", "platform-app"] {
-        let dir = fixtures.join(fixture);
+    let app_fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let admin_fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../admin/tests/fixtures");
+    for (fixture, dir) in [
+        ("app", app_fixtures.join("app")),
+        ("admin-app", admin_fixtures.join("admin-app")),
+        ("platform-app", admin_fixtures.join("platform-app")),
+    ] {
         let full = lsf_app::config::load(&dir).expect("full config::App loads");
         let converted = AdminApp::from(&full);
         let direct = AdminApp::load(&dir).expect("AdminApp::load succeeds");
@@ -83,7 +109,7 @@ fn admin_app_from_config_app_matches_admin_app_load() {
         assert_eq!(converted, direct, "{fixture}");
     }
 
-    let full = lsf_app::config::load(&fixtures.join("app")).unwrap();
+    let full = lsf_app::config::load(&app_fixtures.join("app")).unwrap();
     let converted = AdminApp::from(&full);
     let transform = converted
         .function("bundle-transform")
