@@ -1306,16 +1306,19 @@ fn a_cycle_is_skipped_and_unskipped() {
             .collect::<Vec<_>>(),
         ["subscription_billing_cycles/skip"]
     );
-    let payload = crate::webhooks::payload::payload(
-        &events[0].topic,
-        events[0].snapshot.as_ref().unwrap(),
-        &crate::api::samples::ShopLookup(&shop),
-    )
-    .unwrap();
-    assert_eq!(
-        payload,
-        json!({"subscription_contract_id": gid_number(&id), "cycle_start_at": "2026-02-15T07:00:00-05:00", "cycle_end_at": "2026-03-15T07:00:00-04:00", "cycle_index": 2, "contract_edit": null, "billing_attempt_expected_date": "2026-03-15T07:00:00-04:00", "skipped": true, "edited": true})
-    );
+    #[cfg(feature = "webhooks")]
+    {
+        let payload = crate::webhooks::payload::payload(
+            &events[0].topic,
+            events[0].snapshot.as_ref().unwrap(),
+            &crate::api::samples::ShopLookup(&shop),
+        )
+        .unwrap();
+        assert_eq!(
+            payload,
+            json!({"subscription_contract_id": gid_number(&id), "cycle_start_at": "2026-02-15T07:00:00-05:00", "cycle_end_at": "2026-03-15T07:00:00-04:00", "cycle_index": 2, "contract_edit": null, "billing_attempt_expected_date": "2026-03-15T07:00:00-04:00", "skipped": true, "edited": true})
+        );
+    }
     let errors = refused(
         &mut shop,
         SKIP,
@@ -2514,6 +2517,7 @@ fn a_code_discount_of_the_shop_applies_to_a_draft() {
 
 // ---- the store and the webhooks -------------------------------------------------------------
 
+#[cfg(feature = "webhooks")]
 #[test]
 fn every_payload_of_the_family_is_built_from_the_shops_records() {
     let mut shop = shop();
@@ -2712,6 +2716,7 @@ fn reads_decimal_inputs_in_cents() {
     assert_eq!(decimal_cents(None), None);
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn allow_store_credit_persists_across_selling_plans_and_contracts_in_2027_01() {
     use crate::domains::test_support::run_version;

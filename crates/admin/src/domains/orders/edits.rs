@@ -37,10 +37,10 @@ use super::refunds::{self, RefundLine, RefundSpec};
 use crate::domains::catalog::gids;
 use crate::graphql::{FieldContext, FieldError};
 use crate::resolve::{Mutation, Registry, UserError, payload};
-use crate::state::{Record, ShopState, gid, gid_number, parse_gid, value};
-use crate::webhooks::payload::{
+use crate::state::event_keys::{
     EDIT_ADDITIONS, EDIT_COMMITTED_AT, EDIT_NOTIFY_CUSTOMER, EDIT_REMOVALS, EDIT_STAFF_NOTE,
 };
+use crate::state::{Record, ShopState, gid, gid_number, parse_gid, value};
 
 pub fn register(registry: &mut Registry) {
     registry

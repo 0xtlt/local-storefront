@@ -1,7 +1,9 @@
 //! [`AdminApi`]: the shops, the tokens, the webhooks and the throttle of a server, and the one
 //! function that answers their HTTP requests.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(feature = "webhooks")]
+use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use chrono::{DateTime, Datelike, SubsecRound, Utc};
@@ -14,13 +16,13 @@ use super::facade::{
     AdminError, ExecuteError, ExecuteResponse, Fixture, FixtureReport, OpAuth, OpContext, ShopView,
     TickReport,
 };
+#[cfg(feature = "webhooks")]
 use super::samples::{self, SampleError, ShopLookup};
 use super::sync::{StoreSync, Synced};
 use super::{HttpRequest, HttpResponse};
-use crate::app_config::{
-    AdminApp, EVENT_TOPICS, EventSubscriptionConfig, uninstalled_app_reason,
-    uninstalled_proxy_reason,
-};
+use crate::app_config::{AdminApp, uninstalled_app_reason, uninstalled_proxy_reason};
+#[cfg(feature = "webhooks")]
+use crate::app_config::{EVENT_TOPICS, EventSubscriptionConfig};
 use crate::auth::oauth::{self, AppAuth};
 use crate::auth::scopes::{self, ALL_SCOPES};
 use crate::auth::tokens::{AccessMode, Grant, GrantSource, Revocation, TokenError, Tokens};
@@ -33,15 +35,17 @@ use crate::events::{
 };
 use crate::graphql::{self, Bucket, Request};
 use crate::resolve::ShopResolver;
-use crate::runtime::{AdminClock, AdminRuntime, ClockSnapshot};
+use crate::runtime::{AdminClock, AdminRuntime, ClockSnapshot, IdGen};
 use crate::state::{self, Clock, Event, Record, Savepoint, ShopState, Shops};
 use crate::throttle::{self, Plan, Throttle};
 use crate::version::{self, AdminPath, ApiVersion, Resolution, Served};
 #[cfg(feature = "network")]
 use crate::webhooks::WebhookDispatcher;
+#[cfg(feature = "webhooks")]
 use crate::webhooks::events::PreparedAppEvent;
+#[cfg(feature = "webhooks")]
 use crate::webhooks::{
-    AppUrls, DeliveryOptions, IdGen, Settings, Trigger, TriggerError, TriggerRequest, Webhooks,
+    AppUrls, DeliveryOptions, Settings, Trigger, TriggerError, TriggerRequest, Webhooks,
 };
 
 /// The answer to a request without a valid access token: Shopify's, word for word.
@@ -100,6 +104,7 @@ pub struct AdminOptions {
     /// `--app-url`: where the backend listens.
     pub app_url: Option<String>,
     pub throttle: ThrottleSetting,
+    #[cfg(feature = "webhooks")]
     pub delivery: DeliveryOptions,
     /// Makes the tokens OAuth issues the same every run whatever the secret (tests). Without it,
     /// they are the same every run of an app and its secret ([`Tokens::stable`]), and those of
@@ -132,6 +137,7 @@ impl Default for AdminOptions {
             client_secret: String::new(),
             app_url: None,
             throttle: ThrottleSetting::default(),
+            #[cfg(feature = "webhooks")]
             delivery: DeliveryOptions::default(),
             token_seed: None,
             id_seed: None,
@@ -184,8 +190,11 @@ enum ClockMove {
 /// the public [`ExecuteResponse`].
 struct ExecutedOperation {
     response: ExecuteResponse,
+    #[cfg(feature = "webhooks")]
     grant: Option<Grant>,
+    #[cfg(feature = "webhooks")]
     elapsed: std::time::Duration,
+    #[cfg(feature = "webhooks")]
     app: Option<(String, String)>,
 }
 
@@ -221,7 +230,12 @@ pub struct AdminApi {
     /// declared then (sorted): what [`AdminApi::app_scopes_changed`] compares with.
     app_config_seen: Mutex<AppConfigSeen>,
     tokens: Mutex<Tokens>,
+    #[cfg(feature = "webhooks")]
     webhooks: Arc<Webhooks>,
+    /// Tracks uninstalled shops when the `webhooks` feature is disabled so reinstall still
+    /// restores removed app definitions.
+    #[cfg(not(feature = "webhooks"))]
+    uninstalled_shops: Mutex<HashSet<String>>,
     /// Bounded post-commit event log, cascade guard, FIFO dispatch queue, and subscriber registry.
     events: EventLog,
     throttle: Throttle,
@@ -254,6 +268,7 @@ pub struct AdminApi {
     pricing: RwLock<PricingPlans>,
     /// What the Events of the app (`[[events.subscription]]`) compare a product's change with:
     /// its last snapshot, by shop and product. Empty for an app without Events.
+    #[cfg(feature = "webhooks")]
     event_snapshots: Mutex<HashMap<String, BTreeMap<String, Value>>>,
     /// The origin lsf's admin opens the app's frame on, in place of the backend's: the proxy
     /// the server puts in front of it ([`AdminApi::set_frame_origin`]).
@@ -338,14 +353,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl AdminApi {
     /// The Admin API of the store data and the app: the default shop seeded, the app installed
     /// on it with its scopes and [`crate::auth::default_token`]. Spawns zero background
-    /// threads; call [`AdminApi::start_webhook_dispatcher`] or
-    /// [`AdminApi::with_webhook_dispatcher`] to enable background HTTP webhook delivery.
+    /// threads; call `AdminApi::start_webhook_dispatcher` or
+    /// `AdminApi::with_webhook_dispatcher` to enable background HTTP webhook delivery.
     pub fn new(store: &Store, options: AdminOptions) -> AdminApi {
         let AdminOptions {
             app,
             client_secret,
             app_url,
             throttle: setting,
+            #[cfg(feature = "webhooks")]
             delivery,
             token_seed,
             id_seed,
@@ -378,40 +394,43 @@ impl AdminApi {
                 config_file: None,
             },
         };
-        let webhooks = match &app {
-            Some(app) => Webhooks::for_app_with(
-                &app.config,
-                app_url,
-                client_secret,
-                delivery,
-                clock.clone(),
-                Arc::clone(&ids),
-            ),
-            None => Webhooks::new_with(
-                Vec::new(),
-                Settings {
-                    urls: AppUrls {
-                        app_url,
-                        application_url: None,
-                    },
+        #[cfg(feature = "webhooks")]
+        let webhooks = {
+            let webhooks = match &app {
+                Some(app) => Webhooks::for_app_with(
+                    &app.config,
+                    app_url,
                     client_secret,
                     delivery,
-                },
-                clock.clone(),
-                Arc::clone(&ids),
-            ),
+                    clock.clone(),
+                    Arc::clone(&ids),
+                ),
+                None => Webhooks::new_with(
+                    Vec::new(),
+                    Settings {
+                        urls: AppUrls {
+                            app_url,
+                            application_url: None,
+                        },
+                        client_secret,
+                        delivery,
+                    },
+                    clock.clone(),
+                    Arc::clone(&ids),
+                ),
+            };
+            // A relative date of a filter counts from the event, by the shop's clock.
+            Arc::new(
+                webhooks.with_filter(Arc::new(|filter: &str, payload: &Value, now| {
+                    crate::search::filter::webhook_filter_matches(
+                        filter,
+                        payload,
+                        &crate::search::Options::utc(now),
+                    )
+                    .map_err(|error| error.to_string())
+                })),
+            )
         };
-        // A relative date of a filter counts from the event, by the shop's clock.
-        let webhooks = Arc::new(webhooks.with_filter(Arc::new(
-            |filter: &str, payload: &Value, now| {
-                crate::search::filter::webhook_filter_matches(
-                    filter,
-                    payload,
-                    &crate::search::Options::utc(now),
-                )
-                .map_err(|error| error.to_string())
-            },
-        )));
         let events = EventLog::new(event_options);
         let mut seed = Shops::new(store, app.as_ref());
         seed.amend(|state| attach_shop_runtime(state, &clock, &ids, explicit_clock));
@@ -448,7 +467,10 @@ impl AdminApi {
             id_slots: Mutex::new(HashMap::new()),
             app_config_seen: Mutex::new(app_config_seen(app.as_ref())),
             tokens: Mutex::new(tokens),
+            #[cfg(feature = "webhooks")]
             webhooks,
+            #[cfg(not(feature = "webhooks"))]
+            uninstalled_shops: Mutex::new(HashSet::new()),
             events,
             throttle,
             auth,
@@ -463,6 +485,7 @@ impl AdminApi {
             log: None,
             notices: None,
             pricing: RwLock::new(PricingPlans::default()),
+            #[cfg(feature = "webhooks")]
             event_snapshots: Mutex::new(HashMap::new()),
             frame_origin: RwLock::new(None),
             control_routes,
@@ -750,6 +773,8 @@ impl AdminApi {
         };
 
         let (domain, shop) = self.resolve_shop(shop)?;
+        #[cfg(not(feature = "webhooks"))]
+        let _ = domain;
         let loaded = validated.len();
         let now = {
             let mut live = lock(&shop);
@@ -782,6 +807,7 @@ impl AdminApi {
                 // Invalidate cached product snapshots under the shop lock (matching
                 // `prepare_events` lock order: shop lock -> snapshots lock) so a concurrent
                 // `productUpdate` never compares against a stale pre-fixture snapshot.
+                #[cfg(feature = "webhooks")]
                 lock(&self.event_snapshots).remove(&domain);
                 live.changed = true;
             }
@@ -1135,6 +1161,7 @@ impl AdminApi {
     /// Serves these versions of the Admin API (`--admin-versions`), for requests and for the
     /// payloads of webhooks: [`version::DEFAULT`] alone otherwise.
     pub fn with_versions(mut self, versions: Served) -> AdminApi {
+        #[cfg(feature = "webhooks")]
         self.webhooks.set_versions(versions.clone());
         self.versions = versions;
         self
@@ -1256,6 +1283,7 @@ impl AdminApi {
     }
 
     /// The webhooks of the app.
+    #[cfg(feature = "webhooks")]
     pub fn webhooks(&self) -> &Webhooks {
         &self.webhooks
     }
@@ -1325,9 +1353,12 @@ impl AdminApi {
             // (`ShopState::rollback_unwound`), then goes on as the panic it is.
             let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let result = change(&mut live.state);
+                #[cfg(feature = "webhooks")]
                 crate::domains::segments::follow(&mut live.state, start, &|topic| {
                     self.webhooks.subscribes(domain, topic)
                 });
+                #[cfg(not(feature = "webhooks"))]
+                crate::domains::segments::follow(&mut live.state, start, &|_| false);
                 result
             })) {
                 Ok(result) => result,
@@ -1351,6 +1382,7 @@ impl AdminApi {
     /// are committed to the event log and triggered post-commit after the shop lock is released.
     pub(super) fn tick_state(&self, state: &mut ShopState) -> crate::domains::Ticked {
         let ticked = crate::domains::tick(state);
+        #[cfg(feature = "webhooks")]
         let redact_events: Vec<(String, Value)> = {
             let lookup = samples::ShopLookup(state);
             ticked
@@ -1368,6 +1400,26 @@ impl AdminApi {
                 })
                 .collect()
         };
+        #[cfg(not(feature = "webhooks"))]
+        let redact_events: Vec<(String, Value)> = ticked
+            .erased
+            .iter()
+            .map(|customer| {
+                let gid = customer
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let payload = json!({
+                    "shop_domain": state.domain(),
+                    "customer": {
+                        "id": crate::state::gid_number(&gid),
+                        "email": customer.get("email").cloned().unwrap_or(Value::Null),
+                    }
+                });
+                (gid, payload)
+            })
+            .collect();
         for (gid, payload) in redact_events {
             state.emit_payload("customers/redact", &gid, payload);
         }
@@ -1535,6 +1587,7 @@ impl AdminApi {
     /// Seeds every shop again from new store data (the data changed on disk). The webhook
     /// subscriptions the backend made stay: they are the app's setup of the shop, not data.
     pub fn reseed(&self, store: &Store) -> Reseeded {
+        #[cfg(feature = "webhooks")]
         lock(&self.event_snapshots).clear();
         let mut seed = lock(&self.seed);
         let old_default = seed.default_domain().to_string();
@@ -1636,11 +1689,15 @@ impl AdminApi {
             live.auth_generation += 1;
             domains.push(domain);
         }
+        #[cfg(feature = "webhooks")]
         self.webhooks.registry().clear_all();
+        #[cfg(not(feature = "webhooks"))]
+        lock(&self.uninstalled_shops).clear();
         drop(tokens);
         drop(seed);
         self.throttle.reset();
         // The products are the seed's again: the Events compare with them from the next change.
+        #[cfg(feature = "webhooks")]
         lock(&self.event_snapshots).clear();
         self.events.clear();
         domains
@@ -1687,6 +1744,7 @@ impl AdminApi {
     /// subscriptions deleted.
     pub fn delete_shop(&self, name: &str) -> Result<(String, usize, usize), (u16, String)> {
         let domain = oauth::normalize_shop(name);
+        #[cfg(feature = "webhooks")]
         lock(&self.event_snapshots).remove(&domain);
         let shop = {
             let mut shops = self
@@ -1717,11 +1775,17 @@ impl AdminApi {
         if let Some(shop) = shop {
             lock(&shop).auth_generation += 1;
         }
+        #[cfg(feature = "webhooks")]
         let deleted = {
             let mut registry = self.webhooks.registry();
             // A shop made again under the name starts installed, as a new one does.
             registry.set_installed(&domain, true);
             registry.clear(&domain)
+        };
+        #[cfg(not(feature = "webhooks"))]
+        let deleted = {
+            lock(&self.uninstalled_shops).remove(&domain);
+            0
         };
         self.throttle.forget_shop(&domain);
         Ok((domain, revoked, deleted))
@@ -1735,14 +1799,31 @@ impl AdminApi {
     /// restore shop records and fan out post-commit events after releasing the tokens lock.
     fn note_installs(&self, tokens: &Tokens) -> Vec<String> {
         let mut installed = Vec::new();
-        let mut registry = self.webhooks.registry();
-        for shop in registry.uninstalled_shops() {
-            if tokens
-                .installed_scopes(&shop, &self.auth.client_id)
-                .is_some()
-            {
-                registry.set_installed(&shop, true);
-                installed.push(shop);
+        #[cfg(feature = "webhooks")]
+        {
+            let mut registry = self.webhooks.registry();
+            for shop in registry.uninstalled_shops() {
+                if tokens
+                    .installed_scopes(&shop, &self.auth.client_id)
+                    .is_some()
+                {
+                    registry.set_installed(&shop, true);
+                    installed.push(shop);
+                }
+            }
+        }
+        #[cfg(not(feature = "webhooks"))]
+        {
+            let mut uninstalled = lock(&self.uninstalled_shops);
+            let candidates: Vec<String> = uninstalled.iter().cloned().collect();
+            for shop in candidates {
+                if tokens
+                    .installed_scopes(&shop, &self.auth.client_id)
+                    .is_some()
+                {
+                    uninstalled.remove(&shop);
+                    installed.push(shop);
+                }
             }
         }
         installed
@@ -1791,29 +1872,39 @@ impl AdminApi {
         // Pre-build webhook and Shopify App Event payloads from the post-mutation shop snapshot
         // while holding the shop lock; snapshot updates are staged locally so a rolled-back
         // cascade overflow never mutates `self.event_snapshots`.
+        #[cfg(feature = "webhooks")]
         let mut staged_app_snapshots: HashMap<String, Option<Value>> = HashMap::new();
         let pending: Vec<PendingEvent> = raw_events
             .iter()
             .map(|event| {
-                let webhooks = if event.topic == "customers/redact"
-                    && let Some(payload) = &event.payload
-                {
-                    self.webhooks.prepare_trigger_with_id(
-                        &Trigger {
-                            topic: "customers/redact",
-                            shop: &event.shop,
-                            payload,
-                            address: None,
-                            at: event.at,
-                        },
-                        &event.id,
-                    )
-                } else {
-                    let lookup = ShopLookup(&live.state);
-                    self.webhooks.prepare_emit(event, &lookup)
+                #[cfg(feature = "webhooks")]
+                let deliveries = {
+                    let webhooks = if event.topic == "customers/redact"
+                        && let Some(payload) = &event.payload
+                    {
+                        self.webhooks.prepare_trigger_with_id(
+                            &Trigger {
+                                topic: "customers/redact",
+                                shop: &event.shop,
+                                payload,
+                                address: None,
+                                at: event.at,
+                            },
+                            &event.id,
+                        )
+                    } else {
+                        let lookup = ShopLookup(&live.state);
+                        self.webhooks.prepare_emit(event, &lookup)
+                    };
+                    let app_events =
+                        self.prepare_app_events(&mut live.state, event, &mut staged_app_snapshots);
+                    PreparedDeliveries {
+                        webhooks,
+                        app_events,
+                    }
                 };
-                let app_events =
-                    self.prepare_app_events(&mut live.state, event, &mut staged_app_snapshots);
+                #[cfg(not(feature = "webhooks"))]
+                let deliveries = PreparedDeliveries::default();
                 PendingEvent {
                     id: event.id.clone(),
                     shop: event.shop.clone(),
@@ -1821,10 +1912,7 @@ impl AdminApi {
                     gid: event.gid.clone(),
                     at: event.at,
                     delta: build_event_delta(event, &before_map, &live.state),
-                    deliveries: PreparedDeliveries {
-                        webhooks,
-                        app_events,
-                    },
+                    deliveries,
                 }
             })
             .collect();
@@ -1846,6 +1934,7 @@ impl AdminApi {
                 return Err(ExecuteError::CascadeEventsExceeded { count, limit });
             }
         };
+        #[cfg(feature = "webhooks")]
         if !staged_app_snapshots.is_empty() {
             let mut snapshots = lock(&self.event_snapshots);
             let shop = snapshots
@@ -1874,10 +1963,14 @@ impl AdminApi {
         if committed.is_empty() {
             return;
         }
+        #[cfg(feature = "webhooks")]
         self.events.drain_dispatch_queue(&self.webhooks);
+        #[cfg(not(feature = "webhooks"))]
+        self.events.drain_dispatch_queue();
     }
 
     /// The `[[events.subscription]]` of the app lsf delivers.
+    #[cfg(feature = "webhooks")]
     fn event_subscriptions(&self) -> Vec<&EventSubscriptionConfig> {
         self.app
             .iter()
@@ -1889,21 +1982,27 @@ impl AdminApi {
     /// Takes the snapshots of a shop's products, before its first change: what the app's Events
     /// compare a change with. Nothing for an app without Events.
     fn prepare_events(&self, state: &ShopState) {
-        if self.event_subscriptions().is_empty() {
-            return;
+        #[cfg(feature = "webhooks")]
+        {
+            if self.event_subscriptions().is_empty() {
+                return;
+            }
+            let mut snapshots = lock(&self.event_snapshots);
+            if !snapshots.contains_key(state.domain()) {
+                snapshots.insert(
+                    state.domain().to_string(),
+                    crate::webhooks::events::snapshots(state),
+                );
+            }
         }
-        let mut snapshots = lock(&self.event_snapshots);
-        if !snapshots.contains_key(state.domain()) {
-            snapshots.insert(
-                state.domain().to_string(),
-                crate::webhooks::events::snapshots(state),
-            );
-        }
+        #[cfg(not(feature = "webhooks"))]
+        let _ = state;
     }
 
     /// Builds owned Shopify App Event payloads (`[[events.subscription]]`) for a single pending
     /// shop event while holding the shop lock, staging updated product snapshots in
     /// `staged_snapshots` for application only after the event batch commits.
+    #[cfg(feature = "webhooks")]
     fn prepare_app_events(
         &self,
         state: &mut ShopState,
@@ -1988,6 +2087,7 @@ impl AdminApi {
 
     /// What the `query` of an Event answers with `variables`, run with the app's scopes: its
     /// data and the messages of its errors.
+    #[cfg(feature = "webhooks")]
     fn event_query(
         &self,
         state: &mut ShopState,
@@ -2037,7 +2137,7 @@ impl AdminApi {
     /// | `/admin/oauth/*`, `/__lsf/admin/session-token`, `/__lsf/admin/launch` | [`oauth::handle`] |
     /// | `/admin`, `/admin/apps/<app>/*` and the other pages of `/admin`, `/__lsf/admin/app-bridge.js`, `/__lsf/admin/assets/*`, `/__lsf/admin/resources` | the admin an embedded app is previewed in (`embedded`) |
     /// | `/__lsf/admin`, `/__lsf/admin/shops`, `/__lsf/admin/install`, `/__lsf/admin/uninstall` | the control endpoints |
-    /// | `/__lsf/webhooks`, `/__lsf/webhooks/trigger` | [`Webhooks::handle`] |
+    /// | `/__lsf/webhooks`, `/__lsf/webhooks/trigger` | `Webhooks::handle` |
     /// | `/{partner_id}/api/{version}/graphql.json` | the Partner API (`crate::partner`) |
     pub fn handle(&self, request: &HttpRequest) -> Option<HttpResponse> {
         let path = request.path.as_str();
@@ -2167,6 +2267,7 @@ impl AdminApi {
         if trimmed == "/__lsf/admin" || trimmed.starts_with("/__lsf/admin/") {
             return Some(self.control(request, trimmed));
         }
+        #[cfg(feature = "webhooks")]
         if trimmed == "/__lsf/webhooks" || trimmed.starts_with("/__lsf/webhooks/") {
             return self
                 .webhooks
@@ -2334,6 +2435,7 @@ impl AdminApi {
                 );
             }
         };
+        #[cfg(feature = "webhooks")]
         if let Some(grant) = &executed.grant {
             super::audit::record(
                 self,
@@ -2521,10 +2623,13 @@ impl AdminApi {
             .unwrap_or(crate::resolve::DEFAULT_ORIGIN);
         let mut resolver = ShopResolver::with_runtime(&mut live.state, &self.runtime)
             .with_version(version)
-            .with_webhooks(&self.webhooks)
             .with_origin(origin)
             .with_fetched(&fetched)
             .with_billing(self.billing());
+        #[cfg(feature = "webhooks")]
+        {
+            resolver = resolver.with_webhooks(&self.webhooks);
+        }
         if let Some(grant) = &grant {
             resolver = resolver.with_grant(grant);
         }
@@ -2532,6 +2637,7 @@ impl AdminApi {
             throttle: &self.throttle,
             key: &key,
         });
+        #[cfg(feature = "webhooks")]
         let started = std::time::Instant::now();
         let mut response = graphql::run(version.schema(), &mut resolver, query, bucket);
         if ctx.cost_debug {
@@ -2571,6 +2677,7 @@ impl AdminApi {
                 return Err(err);
             }
         };
+        #[cfg(feature = "webhooks")]
         let app = if capture_audit {
             live.state.all("App").next().map(|app| {
                 let text = |field: &str| {
@@ -2584,6 +2691,8 @@ impl AdminApi {
         } else {
             None
         };
+        #[cfg(not(feature = "webhooks"))]
+        let _ = capture_audit;
         drop(live);
         // What the request changed of the tokens, now that the shop is unlocked (the tokens
         // come first in the order of the locks), before subscribers run and before the caller
@@ -2597,8 +2706,12 @@ impl AdminApi {
             live.auth_generation += 1;
         }
         if !tick_committed.is_empty() || !committed.is_empty() {
+            #[cfg(feature = "webhooks")]
             self.events.drain_dispatch_queue(&self.webhooks);
+            #[cfg(not(feature = "webhooks"))]
+            self.events.drain_dispatch_queue();
         }
+        #[cfg(feature = "webhooks")]
         let elapsed = started.elapsed();
         let body = response.to_json();
         Ok(ExecutedOperation {
@@ -2607,8 +2720,11 @@ impl AdminApi {
                 events: committed,
                 api_version: version,
             },
+            #[cfg(feature = "webhooks")]
             grant,
+            #[cfg(feature = "webhooks")]
             elapsed,
+            #[cfg(feature = "webhooks")]
             app,
         })
     }
@@ -2758,6 +2874,7 @@ impl AdminApi {
     /// The shop and the payload of `POST /__lsf/webhooks/trigger`: the payload from the shop's
     /// records, unless the trigger gives its own. A given payload may be for a shop lsf does not
     /// have (sent to an `address`).
+    #[cfg(feature = "webhooks")]
     fn build_trigger(&self, trigger: &TriggerRequest) -> Result<(String, Value), TriggerError> {
         let domain = match &trigger.shop {
             Some(shop) => oauth::normalize_shop(shop),
@@ -2933,6 +3050,7 @@ impl AdminApi {
                     .map(|type_name| (type_name, live.state.count(type_name)))
                     .collect();
                 counts.sort();
+                #[cfg(feature = "webhooks")]
                 let subscriptions: Vec<Value> = self
                     .webhooks
                     .registry()
@@ -2940,6 +3058,8 @@ impl AdminApi {
                     .iter()
                     .map(|subscription| json!(subscription))
                     .collect();
+                #[cfg(not(feature = "webhooks"))]
+                let subscriptions: Vec<Value> = Vec::new();
                 json!({
                     "shop": domain,
                     "installed": installed.is_some(),
@@ -2957,6 +3077,18 @@ impl AdminApi {
             })
             .collect();
         let plan = self.throttle.plan();
+        #[cfg(feature = "webhooks")]
+        let webhooks_status = json!({
+            "summary": self.webhooks.summary(),
+            "appSubscriptions": self.webhooks.app_subscriptions(),
+            "deliveries": self.webhooks.deliveries().list(&Default::default()).len(),
+        });
+        #[cfg(not(feature = "webhooks"))]
+        let webhooks_status = json!({
+            "summary": [],
+            "appSubscriptions": [],
+            "deliveries": 0,
+        });
         json!({
             "apiVersion": self.versions.primary().name(),
             "graphql": self.graphql_path(),
@@ -2985,11 +3117,7 @@ impl AdminApi {
                 "maximumAvailable": plan.maximum_available,
                 "restoreRate": plan.restore_rate,
             },
-            "webhooks": {
-                "summary": self.webhooks.summary(),
-                "appSubscriptions": self.webhooks.app_subscriptions(),
-                "deliveries": self.webhooks.deliveries().list(&Default::default()).len(),
-            },
+            "webhooks": webhooks_status,
             "mutations": self.runtime.registry().mutations(),
             "storeSync": self.sync.status(),
             "shops": shops,
@@ -3075,9 +3203,15 @@ impl AdminApi {
         self.auth_changed(domain);
         // From now on only `app/uninstalled` is delivered for the shop, through the
         // subscriptions it had; an app uninstalled already is not uninstalled again.
+        #[cfg(feature = "webhooks")]
         self.webhooks.registry().set_installed(domain, false);
+        #[cfg(not(feature = "webhooks"))]
+        lock(&self.uninstalled_shops).insert(domain.to_string());
         delivered();
+        #[cfg(feature = "webhooks")]
         let deleted = self.webhooks.registry().clear(domain);
+        #[cfg(not(feature = "webhooks"))]
+        let deleted = 0;
         if installed {
             self.notice_installation(domain, false, app_domain::Reinstalled::default());
         }

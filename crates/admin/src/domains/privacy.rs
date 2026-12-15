@@ -740,16 +740,19 @@ mod tests {
                 "customers_whats_app_marketing_consent/update"
             ]
         );
-        let payload = crate::webhooks::payload::payload(
-            "customers_whats_app_marketing_consent/update",
-            shop.get(&jane).unwrap(),
-            &crate::api::samples::ShopLookup(&shop),
-        )
-        .unwrap();
-        assert_eq!(
-            payload["whats_app_marketing_consent"]["state"],
-            "subscribed"
-        );
+        #[cfg(feature = "webhooks")]
+        {
+            let payload = crate::webhooks::payload::payload(
+                "customers_whats_app_marketing_consent/update",
+                shop.get(&jane).unwrap(),
+                &crate::api::samples::ShopLookup(&shop),
+            )
+            .unwrap();
+            assert_eq!(
+                payload["whats_app_marketing_consent"]["state"],
+                "subscribed"
+            );
+        }
         // No phone, and a state the mutation does not set: nothing changes.
         let alex = customer(&shop, "alex.morgan@example.com");
         let before = shop.picture();

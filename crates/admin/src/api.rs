@@ -6,12 +6,14 @@
 
 mod admin;
 mod app;
+#[cfg(feature = "webhooks")]
 mod audit;
 mod backend;
 mod embedded;
 mod facade;
 mod partner;
 mod pricing;
+#[cfg(feature = "webhooks")]
 pub mod samples;
 mod simulate;
 mod subscriptions;
@@ -25,8 +27,7 @@ pub use crate::events::{
     AdminEvent, EventCause, EventDelta, EventFilter, EventLog, EventOptions, EventPage,
     SubscriptionId,
 };
-pub use crate::runtime::{AdminClock, AdminRuntime};
-pub use crate::webhooks::IdGen;
+pub use crate::runtime::{AdminClock, AdminRuntime, IdGen};
 #[cfg(feature = "network")]
 pub use crate::webhooks::WebhookDispatcher;
 pub use admin::{AdminApi, AdminOptions, INVALID_TOKEN, Preview, Reseeded, ThrottleSetting};

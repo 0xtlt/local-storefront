@@ -2490,6 +2490,7 @@ fn a_gift_card_is_found_by_the_day_it_expires_in_the_shop() {
     assert!(!found(&mut shop, "expires_on:2030-05-31"));
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn inventory_item_packed_dimensions_persist_update_clear_and_read_back_without_defaulting() {
     use crate::graphql::{self, Request};

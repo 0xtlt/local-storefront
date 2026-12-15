@@ -18,8 +18,25 @@ use lsf_core::Store;
 use serde_json::{Map, Value};
 
 use crate::app_config::AdminApp;
-use crate::runtime::AdminClock;
-use crate::webhooks::sign::IdGen;
+use crate::runtime::{AdminClock, IdGen};
+
+/// Internal record keys attached by domain mutations for event snapshots and webhook payloads.
+pub(crate) mod event_keys {
+    /// The key of the event context in a logistics event's snapshot: what a change was about
+    /// (the items it added, the quantities it changed).
+    pub const LOGISTICS_EVENT: &str = "lsfLogistics";
+    /// The fields of an order edit lsf keeps on the committed `CalculatedOrder` for
+    /// `orders/edited`: when it was committed, whether the customer was to be notified, the staff
+    /// note, and the line items added and removed (`[{id, delta}]`).
+    pub const EDIT_COMMITTED_AT: &str = "lsfCommittedAt";
+    pub const EDIT_NOTIFY_CUSTOMER: &str = "lsfNotifyCustomer";
+    pub const EDIT_STAFF_NOTE: &str = "lsfStaffNote";
+    pub const EDIT_ADDITIONS: &str = "lsfAdditions";
+    pub const EDIT_REMOVALS: &str = "lsfRemovals";
+    /// The context of a fulfillment order topic lsf keeps on the fulfillment order it is about:
+    /// the other fulfillment orders and line items of the change (`lsfEvent`).
+    pub const FULFILLMENT_ORDER_EVENT: &str = "lsfEvent";
+}
 
 /// A record: a JSON object in the shape of its GraphQL type, with its GID in `id` and its type in
 /// `__typename`.

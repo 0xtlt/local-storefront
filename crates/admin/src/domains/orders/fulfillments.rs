@@ -49,8 +49,8 @@ use super::model::{self, array, field_cents, int, text};
 use crate::domains::catalog::gids;
 use crate::graphql::{FieldContext, FieldError};
 use crate::resolve::{Mutation, Registry, UserError, coded, payload};
+use crate::state::event_keys::FULFILLMENT_ORDER_EVENT;
 use crate::state::{ShopState, gid_number, value};
-use crate::webhooks::payload::FULFILLMENT_ORDER_EVENT;
 
 pub fn register(registry: &mut Registry) {
     registry

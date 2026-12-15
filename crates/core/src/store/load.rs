@@ -33,7 +33,9 @@ use serde_json::Value as Json;
 use super::build::{
     BuildOptions, LeftOut, MergedInput, MergedScenario, Origin, Sourced, build, undated,
 };
-use super::validate::{FileKind, validate};
+use super::validate::FileKind;
+#[cfg(feature = "validation")]
+use super::validate::validate;
 use super::{Store, demo, model};
 use crate::diagnostics::Diagnostics;
 use crate::json::strip_comments;
@@ -194,16 +196,29 @@ fn demo_files() -> Vec<DataFile> {
 
 /// Validates one entity: what can be read of it, without the fields it does not know (reported,
 /// and left out, so that the rest is used). `None` when another problem keeps it out.
-fn checked(
+fn checked<'a>(
     kind: FileKind,
     file: &str,
-    json: &Json,
+    json: &'a Json,
     pointer: &str,
+    validate_schema: bool,
     diagnostics: &mut Diagnostics,
-) -> Option<Json> {
-    let errors_before = diagnostics.error_count();
-    let unknown = validate(kind, file, json, pointer, diagnostics);
-    (diagnostics.error_count() - errors_before <= unknown.errors).then(|| unknown.without(json))
+) -> Option<Cow<'a, Json>> {
+    if !validate_schema {
+        return Some(Cow::Borrowed(json));
+    }
+    #[cfg(feature = "validation")]
+    {
+        let errors_before = diagnostics.error_count();
+        let unknown = validate(kind, file, json, pointer, diagnostics);
+        (diagnostics.error_count() - errors_before <= unknown.errors)
+            .then(|| Cow::Owned(unknown.without(json)))
+    }
+    #[cfg(not(feature = "validation"))]
+    {
+        let _ = (kind, file, pointer, diagnostics);
+        Some(Cow::Borrowed(json))
+    }
 }
 
 /// Parses, validates and deserializes one entity. Reports problems and returns `None` when the
@@ -213,10 +228,15 @@ fn entity<T: DeserializeOwned>(
     file: &str,
     json: &Json,
     pointer: &str,
+    validate_schema: bool,
     diagnostics: &mut Diagnostics,
 ) -> Option<T> {
-    let json = checked(kind, file, json, pointer, diagnostics)?;
-    match serde_json::from_value::<T>(json) {
+    let json = checked(kind, file, json, pointer, validate_schema, diagnostics)?;
+    let parsed = match json {
+        Cow::Borrowed(value) => T::deserialize(value),
+        Cow::Owned(value) => serde_json::from_value::<T>(value),
+    };
+    match parsed {
         Ok(value) => Some(value),
         Err(error) => {
             diagnostics.error("invalid_value", file, pointer, error.to_string());
@@ -230,6 +250,7 @@ fn entities<T: DeserializeOwned>(
     kind: FileKind,
     file: &str,
     json: &Json,
+    validate_schema: bool,
     diagnostics: &mut Diagnostics,
 ) -> Vec<Sourced<T>> {
     match json {
@@ -238,13 +259,15 @@ fn entities<T: DeserializeOwned>(
             .enumerate()
             .filter_map(|(index, item)| {
                 let pointer = format!("/{index}");
-                entity(kind, file, item, &pointer, diagnostics).map(|value| Sourced {
-                    value,
-                    origin: Origin::new(file, pointer),
+                entity(kind, file, item, &pointer, validate_schema, diagnostics).map(|value| {
+                    Sourced {
+                        value,
+                        origin: Origin::new(file, pointer),
+                    }
                 })
             })
             .collect(),
-        single => entity(kind, file, single, "", diagnostics)
+        single => entity(kind, file, single, "", validate_schema, diagnostics)
             .map(|value| Sourced {
                 value,
                 origin: Origin::new(file, ""),
@@ -265,19 +288,26 @@ fn merge_store_json(
     merged: &mut MergedInput,
     name: &str,
     json: &Json,
+    validate_schema: bool,
     diagnostics: &mut Diagnostics,
 ) {
     let before = diagnostics.items.len();
-    let (input, skipped) =
-        match entity::<model::StoreInput>(FileKind::Store, name, json, "", diagnostics) {
-            Some(input) => (input, Skipped::default()),
-            // What has errors is left out, and the rest of the file is read: the
-            // references of the rest are checked in the same run.
-            None => match salvage_store(name, json, &diagnostics.items[before..]) {
-                Some(salvaged) => salvaged,
-                None => return,
-            },
-        };
+    let (input, skipped) = match entity::<model::StoreInput>(
+        FileKind::Store,
+        name,
+        json,
+        "",
+        validate_schema,
+        diagnostics,
+    ) {
+        Some(input) => (input, Skipped::default()),
+        // What has errors is left out, and the rest of the file is read: the
+        // references of the rest are checked in the same run.
+        None => match salvage_store(name, json, validate_schema, &diagnostics.items[before..]) {
+            Some(salvaged) => salvaged,
+            None => return,
+        },
+    };
     for (section, kind, key) in [
         ("products", "product", "handle"),
         ("customers", "customer", "email"),
@@ -297,7 +327,11 @@ fn merge_store_json(
     merge_store_file(merged, input, name, diagnostics, &skipped);
 }
 
-fn merge(files: Vec<DataFile>, diagnostics: &mut Diagnostics) -> MergedInput {
+fn merge(
+    files: Vec<DataFile>,
+    validate_schema: bool,
+    diagnostics: &mut Diagnostics,
+) -> MergedInput {
     let mut merged = MergedInput::default();
     for file in files {
         let name = file.name.as_str();
@@ -334,12 +368,17 @@ fn merge(files: Vec<DataFile>, diagnostics: &mut Diagnostics) -> MergedInput {
         };
         match file.kind {
             FileKind::Store => {
-                merge_store_json(&mut merged, name, &json, diagnostics);
+                merge_store_json(&mut merged, name, &json, validate_schema, diagnostics);
             }
             FileKind::Product => {
                 let single = json.is_object();
-                let products =
-                    entities::<model::ProductInput>(FileKind::Product, name, &json, diagnostics);
+                let products = entities::<model::ProductInput>(
+                    FileKind::Product,
+                    name,
+                    &json,
+                    validate_schema,
+                    diagnostics,
+                );
                 record_left_out(
                     &mut merged,
                     FileKind::Product,
@@ -348,6 +387,7 @@ fn merge(files: Vec<DataFile>, diagnostics: &mut Diagnostics) -> MergedInput {
                     name,
                     &json,
                     products.len(),
+                    validate_schema,
                 );
                 for mut product in products {
                     // A file holding a single product is named after its handle.
@@ -363,6 +403,7 @@ fn merge(files: Vec<DataFile>, diagnostics: &mut Diagnostics) -> MergedInput {
                     FileKind::Collection,
                     name,
                     &json,
+                    validate_schema,
                     diagnostics,
                 ) {
                     if single && collection.value.handle.is_none() {
@@ -373,9 +414,13 @@ fn merge(files: Vec<DataFile>, diagnostics: &mut Diagnostics) -> MergedInput {
             }
             FileKind::Page => {
                 let single = json.is_object();
-                for mut page in
-                    entities::<model::PageInput>(FileKind::Page, name, &json, diagnostics)
-                {
+                for mut page in entities::<model::PageInput>(
+                    FileKind::Page,
+                    name,
+                    &json,
+                    validate_schema,
+                    diagnostics,
+                ) {
                     if single && page.value.handle.is_none() {
                         page.value.handle = Some(crate::util::handleize(&file_stem(name)));
                     }
@@ -384,9 +429,13 @@ fn merge(files: Vec<DataFile>, diagnostics: &mut Diagnostics) -> MergedInput {
             }
             FileKind::Blog => {
                 let single = json.is_object();
-                for mut blog in
-                    entities::<model::BlogInput>(FileKind::Blog, name, &json, diagnostics)
-                {
+                for mut blog in entities::<model::BlogInput>(
+                    FileKind::Blog,
+                    name,
+                    &json,
+                    validate_schema,
+                    diagnostics,
+                ) {
                     if single && blog.value.handle.is_none() {
                         blog.value.handle = Some(crate::util::handleize(&file_stem(name)));
                     }
@@ -394,8 +443,13 @@ fn merge(files: Vec<DataFile>, diagnostics: &mut Diagnostics) -> MergedInput {
                 }
             }
             FileKind::Customer => {
-                let customers =
-                    entities::<model::CustomerInput>(FileKind::Customer, name, &json, diagnostics);
+                let customers = entities::<model::CustomerInput>(
+                    FileKind::Customer,
+                    name,
+                    &json,
+                    validate_schema,
+                    diagnostics,
+                );
                 record_left_out(
                     &mut merged,
                     FileKind::Customer,
@@ -404,13 +458,19 @@ fn merge(files: Vec<DataFile>, diagnostics: &mut Diagnostics) -> MergedInput {
                     name,
                     &json,
                     customers.len(),
+                    validate_schema,
                 );
                 merged.customers.extend(customers);
             }
             FileKind::Menu => {
-                if let Some(menu) =
-                    entity::<model::MenuInput>(FileKind::Menu, name, &json, "", diagnostics)
-                {
+                if let Some(menu) = entity::<model::MenuInput>(
+                    FileKind::Menu,
+                    name,
+                    &json,
+                    "",
+                    validate_schema,
+                    diagnostics,
+                ) {
                     let handle = file_stem(name);
                     if merged.menus.contains_key(&handle) {
                         diagnostics.error(
@@ -436,6 +496,7 @@ fn merge(files: Vec<DataFile>, diagnostics: &mut Diagnostics) -> MergedInput {
                         FileKind::MetafieldDefinition,
                         name,
                         &json,
+                        validate_schema,
                         diagnostics,
                     ));
             }
@@ -445,6 +506,7 @@ fn merge(files: Vec<DataFile>, diagnostics: &mut Diagnostics) -> MergedInput {
                     FileKind::MetaobjectDefinition,
                     name,
                     &json,
+                    validate_schema,
                     diagnostics,
                 ) {
                     let kind = match definition.value.kind.clone() {
@@ -487,6 +549,7 @@ fn merge(files: Vec<DataFile>, diagnostics: &mut Diagnostics) -> MergedInput {
                     name,
                     &json,
                     "",
+                    validate_schema,
                     &mut problems,
                 );
                 let problems_text = problems.items.iter().map(ToString::to_string).collect();
@@ -531,6 +594,7 @@ impl Skipped {
 fn salvage_store(
     file: &str,
     json: &Json,
+    validate_schema: bool,
     problems: &[crate::diagnostics::Diagnostic],
 ) -> Option<(model::StoreInput, Skipped)> {
     const LISTS: [&str; 11] = [
@@ -604,8 +668,18 @@ fn salvage_store(
     }
     // What is left must read without an error; its unknown fields are reported already.
     let mut again = Diagnostics::new();
-    let json = checked(FileKind::Store, file, &salvaged, "", &mut again)?;
-    let input = serde_json::from_value::<model::StoreInput>(json).ok()?;
+    let json = checked(
+        FileKind::Store,
+        file,
+        &salvaged,
+        "",
+        validate_schema,
+        &mut again,
+    )?;
+    let input = match json {
+        Cow::Borrowed(value) => model::StoreInput::deserialize(value).ok()?,
+        Cow::Owned(value) => serde_json::from_value::<model::StoreInput>(value).ok()?,
+    };
     Some((input, skipped))
 }
 
@@ -627,6 +701,7 @@ fn entity_key(item: &Json, field: &str, file: Option<&str>) -> String {
 }
 
 /// Records the entities of a per-entity file that were left out because of their errors.
+#[allow(clippy::too_many_arguments)]
 fn record_left_out(
     merged: &mut MergedInput,
     file_kind: FileKind,
@@ -635,6 +710,7 @@ fn record_left_out(
     file: &str,
     json: &Json,
     read: usize,
+    validate_schema: bool,
 ) {
     let items: Vec<&Json> = match json {
         Json::Array(items) => items.iter().collect(),
@@ -646,7 +722,24 @@ fn record_left_out(
     let single = json.is_object();
     for item in items {
         // Checked again, on the side: the entities that were read are not left out.
-        if checked(file_kind, file, item, "", &mut Diagnostics::new()).is_some() {
+        let ok = if validate_schema && cfg!(feature = "validation") {
+            checked(
+                file_kind,
+                file,
+                item,
+                "",
+                validate_schema,
+                &mut Diagnostics::new(),
+            )
+            .is_some()
+        } else {
+            match file_kind {
+                FileKind::Product => model::ProductInput::deserialize(item).is_ok(),
+                FileKind::Customer => model::CustomerInput::deserialize(item).is_ok(),
+                _ => true,
+            }
+        };
+        if ok {
             continue;
         }
         let key = entity_key(item, field, single.then_some(file));
@@ -924,6 +1017,16 @@ pub fn load(source: &DataSource, options: &LoadOptions) -> (Store, Diagnostics) 
     load_with_overlays(source, options, &[])
 }
 
+/// Loads the store without running structural JSON Schema validation.
+///
+/// Assumes trusted valid JSON and skips first-call schema validator compilation even when the
+/// `validation` Cargo feature is enabled. Valid fixtures produce identical stores and
+/// deterministic IDs compared to [`load`], whereas invalid or unknown nested fields fail serde
+/// deserialization directly (`invalid_value`) without per-field schema salvage diagnostics.
+pub fn load_unchecked(source: &DataSource, options: &LoadOptions) -> (Store, Diagnostics) {
+    load_with_overlays_inner(source, options, &[], false)
+}
+
 /// The name diagnostics use for data that did not come from a file.
 pub const OVERLAY_FILE: &str = "(request body)";
 
@@ -1139,14 +1242,26 @@ fn apply_overlay(
     merged: &mut MergedInput,
     name: &str,
     overlay: &Json,
+    validate_schema: bool,
     diagnostics: &mut Diagnostics,
 ) {
-    let Some(overlay) = checked(FileKind::Store, name, overlay, "", diagnostics) else {
+    let Some(overlay) = checked(
+        FileKind::Store,
+        name,
+        overlay,
+        "",
+        validate_schema,
+        diagnostics,
+    ) else {
         return;
     };
     // `shop` is merged from the JSON, field by field: only what it gives changes.
     let shop_patch = overlay.get("shop").cloned();
-    let input = match serde_json::from_value::<model::StoreInput>(overlay) {
+    let parsed = match overlay {
+        Cow::Borrowed(value) => model::StoreInput::deserialize(value),
+        Cow::Owned(value) => serde_json::from_value::<model::StoreInput>(value),
+    };
+    let input = match parsed {
         Ok(input) => input,
         Err(error) => {
             diagnostics.error("invalid_value", name, "", error.to_string());
@@ -1500,7 +1615,16 @@ pub fn load_with_overlays(
     options: &LoadOptions,
     overlays: &[Overlay],
 ) -> (Store, Diagnostics) {
-    SourceData::read(source).build(options, overlays)
+    load_with_overlays_inner(source, options, overlays, true)
+}
+
+fn load_with_overlays_inner(
+    source: &DataSource,
+    options: &LoadOptions,
+    overlays: &[Overlay],
+    validate_schema: bool,
+) -> (Store, Diagnostics) {
+    SourceData::read_inner(source, validate_schema).build_inner(options, overlays, validate_schema)
 }
 
 /// The store data as its files gave it: read, checked and merged once, before any overlay.
@@ -1524,16 +1648,30 @@ pub struct SourceData {
 impl SourceData {
     /// Reads the files of `source`.
     pub fn read(source: &DataSource) -> SourceData {
+        Self::read_inner(source, true)
+    }
+
+    fn read_inner(source: &DataSource, validate_schema: bool) -> SourceData {
         let mut diagnostics = Diagnostics::new();
         let (merged, files_directory) = match source {
             DataSource::Directory(root) => (
-                merge(read_directory(root, &mut diagnostics), &mut diagnostics),
+                merge(
+                    read_directory(root, &mut diagnostics),
+                    validate_schema,
+                    &mut diagnostics,
+                ),
                 Some(root.join("files")),
             ),
-            DataSource::Demo => (merge(demo_files(), &mut diagnostics), None),
+            DataSource::Demo => (merge(demo_files(), validate_schema, &mut diagnostics), None),
             DataSource::Json(json) => {
                 let mut merged = MergedInput::default();
-                merge_store_json(&mut merged, JSON_SOURCE_FILE, json, &mut diagnostics);
+                merge_store_json(
+                    &mut merged,
+                    JSON_SOURCE_FILE,
+                    json,
+                    validate_schema,
+                    &mut diagnostics,
+                );
                 (merged, None)
             }
             DataSource::Empty => (MergedInput::default(), None),
@@ -1550,12 +1688,27 @@ impl SourceData {
     /// The store of the files with `overlays` applied on top, one after the other, and its
     /// problems: those of the files, then those of each overlay, then those of the build.
     pub fn build(&self, options: &LoadOptions, overlays: &[Overlay]) -> (Store, Diagnostics) {
+        self.build_inner(options, overlays, true)
+    }
+
+    fn build_inner(
+        &self,
+        options: &LoadOptions,
+        overlays: &[Overlay],
+        validate_schema: bool,
+    ) -> (Store, Diagnostics) {
         let mut diagnostics = self.diagnostics.clone();
         let mut merged = self.merged.clone();
         for overlay in overlays {
             apply_removals(&mut merged, &overlay.removed);
             if !overlay.data.is_null() {
-                apply_overlay(&mut merged, &overlay.name, &overlay.data, &mut diagnostics);
+                apply_overlay(
+                    &mut merged,
+                    &overlay.name,
+                    &overlay.data,
+                    validate_schema,
+                    &mut diagnostics,
+                );
             }
         }
         let probe = |src: &str| -> Option<(u32, u32)> {
@@ -1568,7 +1721,13 @@ impl SourceData {
             if let Some(known) = images().get(src) {
                 return *known;
             }
+            #[cfg(feature = "image-probe")]
             let size = image::image_dimensions(directory.join(src)).ok();
+            #[cfg(not(feature = "image-probe"))]
+            let size = {
+                let _ = directory;
+                None
+            };
             images().insert(src.to_string(), size);
             size
         };
@@ -2086,6 +2245,7 @@ mod tests {
         assert!(!entry.translations.contains_key("de"));
     }
 
+    #[cfg(feature = "validation")]
     #[test]
     fn what_reads_of_a_file_with_errors_is_checked_in_the_same_run() {
         let files = vec![
@@ -2114,7 +2274,7 @@ mod tests {
             },
         ];
         let mut diagnostics = Diagnostics::new();
-        let merged = merge(files, &mut diagnostics);
+        let merged = merge(files, true, &mut diagnostics);
         let source = SourceData {
             merged,
             diagnostics,
@@ -2530,6 +2690,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "validation")]
     #[test]
     fn a_field_the_format_does_not_have_leaves_the_rest_of_the_file_in() {
         let directory = std::env::temp_dir().join(format!("lsf-unknown-{}", std::process::id()));
@@ -2659,6 +2820,7 @@ mod tests {
         assert_eq!(now.products[0].handle, "other");
     }
 
+    #[cfg(feature = "image-probe")]
     #[test]
     fn the_images_of_files_have_the_size_of_their_file() {
         // An image picked in a setting or read with `images[...]` is known by its path only:
@@ -2758,6 +2920,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "validation")]
     #[test]
     fn overlays_apply_one_after_the_other_under_their_own_names() {
         let first = Overlay::new(
@@ -3772,6 +3935,7 @@ mod tests {
         assert_eq!(plain.checkout.tax_rate_bps, 2000);
     }
 
+    #[cfg(feature = "validation")]
     #[test]
     fn a_scenario_with_mistakes_is_kept_with_what_is_wrong() {
         let (store, diagnostics) = with_scenarios(
@@ -3884,6 +4048,7 @@ mod tests {
         assert!(problems.contains("checkouts/choices.json at /entered/payment"));
     }
 
+    #[cfg(feature = "validation")]
     #[test]
     fn a_scenario_reads_what_its_checkout_must_look_like() {
         let (store, diagnostics) = with_scenarios(
@@ -4207,7 +4372,7 @@ mod tests {
         let mut merged = files.clone();
         let mut diagnostics = Diagnostics::new();
         apply_removals(&mut merged, &removed);
-        apply_overlay(&mut merged, "(admin api)", &overlay, &mut diagnostics);
+        apply_overlay(&mut merged, "(admin api)", &overlay, true, &mut diagnostics);
         assert!(diagnostics.is_empty(), "{diagnostics}");
 
         // The same, one by one, with the keys as they were made.
@@ -4344,7 +4509,10 @@ mod tests {
                 .iter()
                 .all(|item| item.file == JSON_SOURCE_FILE)
         );
+        #[cfg(feature = "validation")]
         assert!(invalid_store.product_by_handle("valid").is_some());
+        #[cfg(not(feature = "validation"))]
+        let _ = invalid_store;
 
         let empty = Store::empty();
         assert!(empty.products.is_empty());
@@ -4368,5 +4536,48 @@ mod tests {
         assert!(!dir_diagnostics.has_errors(), "{dir_diagnostics}");
         assert_eq!(dir_store.shop.name, "Dir Shop");
         assert!(dir_store.product_by_handle("cap").is_some());
+    }
+
+    #[test]
+    fn from_json_unchecked_loads_valid_json_and_reports_deserialization_errors() {
+        let fixture = serde_json::json!({
+            "shop": { "name": "Fast Shop", "currency": "USD" },
+            "products": [
+                { "title": "Canvas Tote", "price": "24.00" }
+            ]
+        });
+        let (checked_store, checked_diagnostics) = Store::from_json(fixture.clone());
+        let (store, diagnostics) = Store::from_json_unchecked(fixture);
+        assert!(!checked_diagnostics.has_errors(), "{checked_diagnostics}");
+        assert!(!diagnostics.has_errors(), "{diagnostics}");
+        assert_eq!(store.shop.name, "Fast Shop");
+        assert_eq!(store.shop.name, checked_store.shop.name);
+        let tote = store.product_by_handle("canvas-tote").expect("tote");
+        let checked_tote = checked_store
+            .product_by_handle("canvas-tote")
+            .expect("checked tote");
+        assert_eq!(tote.id, checked_tote.id);
+        assert_eq!(tote.variants[0].id, checked_tote.variants[0].id);
+        assert_eq!(tote.price_min(), 2400);
+
+        // Invalid or unknown nested fields fail serde deserialization directly without salvage.
+        let (bad, bad_diagnostics) = Store::from_json_unchecked(serde_json::json!({
+            "products": [
+                { "title": "Good", "price": "10.00" },
+                { "title": "Bad", "unknown_field": true }
+            ]
+        }));
+        assert!(bad_diagnostics.has_errors());
+        assert_eq!(bad_diagnostics.items[0].code, "invalid_value");
+        assert!(bad.products.is_empty());
+
+        // LoadOptions stays 0.4.x SemVer-compatible for struct literal construction.
+        let opts = LoadOptions {
+            theme_locales: vec!["en".to_string()],
+            settings_schema: None,
+        };
+        let (demo_unchecked, demo_diagnostics) = Store::load_unchecked(&DataSource::Demo, &opts);
+        assert!(!demo_diagnostics.has_errors(), "{demo_diagnostics}");
+        assert_eq!(demo_unchecked.products.len(), 8);
     }
 }

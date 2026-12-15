@@ -12,6 +12,16 @@ readme = "README.md"
 keywords = ["shopify", "ecommerce", "storefront", "local-dev", "testing"]
 categories = ["development-tools::testing", "web-programming", "simulation"]
 
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["validation", "image-probe"]
+# Structural JSON Schema validation of store data and JSON metafield definitions (`schemars` + `jsonschema`).
+validation = ["dep:schemars", "dep:jsonschema"]
+# Reading image dimensions from file headers in `files/` (`image`).
+image-probe = ["dep:image"]
+
 [dependencies]
 chrono.workspace = true
 chrono-tz.workspace = true
@@ -19,14 +29,18 @@ indexmap.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-schemars = { version = "1", features = ["indexmap2"] }
-jsonschema = { version = "0.59", default-features = false }
+schemars = { version = "1", features = ["indexmap2"], optional = true }
+jsonschema = { version = "0.59", default-features = false, optional = true }
 # The size of the images of the data's `files/`, read from their headers. When its `image-cdn`
 # feature is enabled, `lsf-theme` enables the rest of `image` for encoding.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"], optional = true }
 # What `handleize` turns into a hyphen: the punctuation of every script.
 unicode-general-category = "1.1"
 # The accents a name is sorted without, by its canonical decomposition (`É` is `E` and a mark).
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 # The checksum of a theme file `lsf theme digest` prints, and the `checksumMd5` of the Admin API.
 md-5 = "0.11"
+
+[[test]]
+name = "docs"
+required-features = ["validation"]

@@ -23,6 +23,7 @@ pub mod storefront;
 pub mod subscriptions;
 pub mod tags;
 pub mod themes;
+#[cfg(feature = "webhooks")]
 pub mod webhook_subscriptions;
 
 #[cfg(test)]
@@ -92,5 +93,6 @@ pub fn register(registry: &mut Registry) {
     subscriptions::register(registry);
     tags::register(registry);
     themes::register(registry);
+    #[cfg(feature = "webhooks")]
     webhook_subscriptions::register(registry);
 }

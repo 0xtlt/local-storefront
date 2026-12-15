@@ -36,7 +36,10 @@ assert_eq!(tote.price_min(), 2400);
 
 ## Features
 
-`lsf-core` has no optional Cargo features.
+- `validation` (enabled by default): structural JSON Schema store validation (`schemars` + `jsonschema`), schema generation (`store::validate::schema`), and JSON metafield definition `schema` checks. When disabled, `Store::from_json` and JSON metafield definition `schema` checks skip JSON Schema validation, assuming trusted valid JSON (valid fixtures produce identical stores and deterministic IDs, whereas invalid or unknown nested fields fail serde deserialization without per-field salvage diagnostics).
+- `image-probe` (enabled by default): reads image dimensions from file headers in `files/` (`image`).
+
+For lightweight in-memory embedding, disable default features (`default-features = false`) or use `Store::from_json_unchecked` / `Store::load_unchecked` to skip first-call JSON Schema validator compilation for trusted valid JSON even when `validation` is enabled.
 
 ## Documentation
 

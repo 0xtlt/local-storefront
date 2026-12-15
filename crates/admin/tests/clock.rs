@@ -3,10 +3,12 @@
 
 mod support;
 
+#[cfg(feature = "webhooks")]
 use std::time::Duration;
 
 use lsf_admin::api::{AdminApi, AdminOptions, ThrottleSetting};
 use lsf_admin::state::Clock;
+#[cfg(feature = "webhooks")]
 use lsf_admin::webhooks::DeliveryOptions;
 use serde_json::{Value, json};
 
@@ -18,6 +20,7 @@ fn api() -> AdminApi {
             client_secret: "secret".to_string(),
             app_url: None,
             throttle: ThrottleSetting::Store,
+            #[cfg(feature = "webhooks")]
             delivery: DeliveryOptions {
                 timeout: Duration::from_secs(3),
                 retry_delays: Vec::new(),

@@ -61,10 +61,14 @@ assert!(seen.lock().unwrap().iter().any(|(_, topic)| topic == "products/create")
 
 ## Features
 
-- `network` (enabled by default): enables HTTP webhook delivery workers (`ureq` + `rustls`, started opt-in via `AdminApi::start_webhook_dispatcher` or `AdminApi::with_webhook_dispatcher`) and remote URL source prefetching.
+- `network` (enabled by default): enables HTTP webhook delivery workers (`ureq` + `rustls`, started opt-in via `AdminApi::start_webhook_dispatcher` or `AdminApi::with_webhook_dispatcher`) and remote URL source prefetching. Implies `webhooks`.
 - `embedded-ui` (enabled by default): embeds the local admin preview UI and offline GraphiQL assets.
+- `webhooks` (enabled by default): enables webhook subscriptions, payload builders, delivery logs, GraphQL webhook mutations, and `/__lsf/webhooks/*` control endpoints.
+- `rc-version` (enabled by default): embeds the `2027-01` release-candidate Admin and Partner schemas and adapters alongside `2026-10`.
+- `validation` (enabled by default): forwards `lsf-core/validation` for structural JSON Schema store validation and JSON metafield definition `schema` checks. When disabled, `Store::from_json` and JSON metafield definition `schema` checks skip JSON Schema validation, assuming trusted valid JSON (valid fixtures produce identical stores and deterministic IDs, whereas invalid or unknown nested fields fail serde deserialization without per-field salvage diagnostics).
+- `image-probe` (enabled by default): forwards `lsf-core/image-probe` for reading image header dimensions.
 
-For pure in-process embedding without HTTP clients or UI assets, depend on `lsf-admin` with `default-features = false`.
+For pure in-process embedding without HTTP clients, webhooks, RC schemas, JSON Schema validation, or UI assets, depend on `lsf-admin` with `default-features = false`.
 
 ## Documentation
 

@@ -32,7 +32,7 @@ pub mod shipments;
 pub mod stock;
 pub mod transfers;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "webhooks"))]
 mod tests;
 
 use serde_json::{Map, Value, json};
@@ -185,7 +185,7 @@ pub fn keys_of(state: &ShopState, record: &str, field: &str) -> Vec<String> {
 pub fn emit_change(state: &mut ShopState, topic: &str, gid: &str, context: Value) {
     let mut snapshot = Map::new();
     snapshot.insert("happenedAt".into(), json!(state.timestamp()));
-    snapshot.insert(crate::webhooks::payload::LOGISTICS_EVENT.into(), context);
+    snapshot.insert(crate::state::event_keys::LOGISTICS_EVENT.into(), context);
     state.emit_with(topic, gid, snapshot);
 }
 

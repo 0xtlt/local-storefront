@@ -5,6 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use lsf_core::store::load::{DataSource, FileRole, LoadOptions, load, load_with_overlay, role_of};
+#[cfg(feature = "validation")]
 use lsf_core::store::validate::{FileKind, schema};
 use lsf_core::store::{DefinitionStorefrontAccess, MetafieldOwnerType};
 use serde_json::json;
@@ -460,6 +461,7 @@ fn enforces_metafield_definitions_against_store_values() {
         paths.contains(&("validation_failed", "/shop/metafields/custom/tier")),
         "{paths:?}"
     );
+    #[cfg(feature = "validation")]
     assert!(
         paths.contains(&("validation_failed", "/shop/metafields/custom/config/value")),
         "{paths:?}"
@@ -622,6 +624,7 @@ fn supports_duplicate_detection_pinned_limits_and_overlays() {
     assert!(codes(&diag).contains(&"pinned_limit_reached"), "{diag}");
 }
 
+#[cfg(feature = "validation")]
 #[test]
 fn exposes_json_schemas_for_definitions() {
     let mf_schema = schema(FileKind::MetafieldDefinition);

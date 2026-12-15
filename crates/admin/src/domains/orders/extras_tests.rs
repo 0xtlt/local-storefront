@@ -821,16 +821,19 @@ fn lines_are_removed_from_a_return_and_refunded() {
         1
     );
     assert_eq!(topics(&mut shop), ["returns/update"]);
-    let payload = crate::webhooks::payload::payload(
-        "returns/update",
-        shop.get(ret["id"].as_str().unwrap()).unwrap(),
-        &crate::api::samples::ShopLookup(&shop),
-    )
-    .unwrap();
-    assert_eq!(
-        payload["return_line_items"]["removals"],
-        json!([{"admin_graphql_api_id": return_line, "delta": 1}])
-    );
+    #[cfg(feature = "webhooks")]
+    {
+        let payload = crate::webhooks::payload::payload(
+            "returns/update",
+            shop.get(ret["id"].as_str().unwrap()).unwrap(),
+            &crate::api::samples::ShopLookup(&shop),
+        )
+        .unwrap();
+        assert_eq!(
+            payload["return_line_items"]["removals"],
+            json!([{"admin_graphql_api_id": return_line, "delta": 1}])
+        );
+    }
 
     // The unit left is refunded through the order's payment.
     let sale = super::model::refundable_payments(&shop, shop.get(&order).unwrap())[0].clone();

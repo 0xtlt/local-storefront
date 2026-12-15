@@ -379,15 +379,18 @@ fn a_customer_who_changes_joins_and_leaves_segments() {
         .filter(|event| event.topic == "customer.joined_segment")
         .collect();
     assert_eq!(joined.len(), 1, "{events:?}");
-    let payload = crate::webhooks::payload::payload(
-        "customer.joined_segment",
-        joined[0].snapshot.as_ref().unwrap(),
-        &crate::api::samples::ShopLookup(&shop),
-    )
-    .unwrap();
-    assert_eq!(payload["customer_id"], json!(jane));
-    assert_eq!(payload["segment_id"], json!(segment));
-    assert_eq!(payload["shop_id"], json!(shop.shop_gid()));
+    #[cfg(feature = "webhooks")]
+    {
+        let payload = crate::webhooks::payload::payload(
+            "customer.joined_segment",
+            joined[0].snapshot.as_ref().unwrap(),
+            &crate::api::samples::ShopLookup(&shop),
+        )
+        .unwrap();
+        assert_eq!(payload["customer_id"], json!(jane));
+        assert_eq!(payload["segment_id"], json!(segment));
+        assert_eq!(payload["shop_id"], json!(shop.shop_gid()));
+    }
     assert_eq!(membership(&mut shop), true);
 
     run(

@@ -32,6 +32,7 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
 
     // Watch the build script and shared schema parser/codec modules.
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_RC_VERSION");
     for rel in [
         "build.rs",
         "src/schema/model.rs",
@@ -41,8 +42,14 @@ fn main() {
         println!("cargo:rerun-if-changed={rel}");
     }
 
-    let admin_versions = discover_versions(&manifest_dir, "schemas/admin", "admin.graphql.br");
-    let partner_versions = discover_versions(&manifest_dir, "schemas/partner", "partner.graphql");
+    let include_rc = env::var_os("CARGO_FEATURE_RC_VERSION").is_some();
+    let mut admin_versions = discover_versions(&manifest_dir, "schemas/admin", "admin.graphql.br");
+    let mut partner_versions =
+        discover_versions(&manifest_dir, "schemas/partner", "partner.graphql");
+    if !include_rc {
+        admin_versions.retain(|v| v != "2027-01");
+        partner_versions.retain(|v| v != "2027-01");
+    }
 
     assert!(
         !admin_versions.is_empty(),
@@ -156,10 +163,10 @@ fn write_family(out_dir: &Path, prefix: &str, versions: &[String], schemas: &[Sc
             let base_encoded = &base_encoded;
             scope.spawn(move || {
                 let compressed = if idx == 0 {
-                    lz4_flex::compress_prepend_size(base_encoded)
+                    lz4_flex::block::compress_prepend_size(base_encoded)
                 } else {
                     let encoded = binary::encode_delta(base, base_encoded, schema);
-                    lz4_flex::compress_prepend_size(&encoded)
+                    lz4_flex::block::compress_prepend_size(&encoded)
                 };
                 fs::write(&out_path, &compressed)
                     .unwrap_or_else(|e| panic!("failed to write {}: {e}", out_path.display()));

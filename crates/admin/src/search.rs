@@ -35,6 +35,7 @@
 //! answer, and what [`Query::invalid_fields`] can be given to warn about the others.
 
 pub mod date;
+#[cfg(feature = "webhooks")]
 pub mod filter;
 mod syntax;
 
@@ -47,6 +48,7 @@ use serde_json::{Value as Json, json};
 
 use crate::version::{self, ApiVersion};
 
+#[cfg(feature = "webhooks")]
 pub use filter::Filter;
 
 /// How a term compares a field with its value.
@@ -921,6 +923,7 @@ mod tests {
             "the negations cancel through a group"
         );
         // A webhook filter is parsed strictly.
+        #[cfg(feature = "webhooks")]
         assert!(
             Filter::parse(&format!("{}a:b{}", "(".repeat(20_000), ")".repeat(20_000))).is_err()
         );

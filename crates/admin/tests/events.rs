@@ -10,16 +10,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
+#[cfg(feature = "webhooks")]
+use lsf_admin::EventCause;
 #[cfg(feature = "network")]
 use lsf_admin::app_config::{AdminApp, AppConfig, EventSubscriptionConfig};
 #[cfg(feature = "network")]
 use lsf_admin::auth::signing::verify_webhook_hmac;
 #[cfg(feature = "network")]
 use lsf_admin::webhooks::DeliveryOptions;
+#[cfg(feature = "webhooks")]
 use lsf_admin::webhooks::{DeliveryFilter, DeliveryState};
 use lsf_admin::{
-    AdminApi, AdminClock, AdminEvent, AdminOptions, EventCause, EventFilter, EventOptions,
-    ExecuteError, HttpRequest, HttpResponse, OpContext, SubscriptionId, ThrottleSetting,
+    AdminApi, AdminClock, AdminEvent, AdminOptions, EventFilter, EventOptions, ExecuteError,
+    HttpRequest, HttpResponse, OpContext, SubscriptionId, ThrottleSetting,
 };
 use lsf_core::Store;
 use serde_json::{Map, Value, json};
@@ -248,6 +251,7 @@ fn delete_product_doc() -> &'static str {
 #[test]
 fn structured_deltas_capture_before_after_and_changed_fields_for_create_update_delete() {
     let (_store, _clock, api) = event_log_api(EventOptions::default(), true);
+    #[cfg(feature = "webhooks")]
     assert_eq!(api.webhooks().deliveries().spawned_workers(), 0);
 
     // 1. Create (productCreate emits products/create plus default inventory item/level events)
@@ -977,6 +981,7 @@ fn http_events_endpoint_supports_filters_validation_and_control_routes_gating() 
     assert!(send_http(&disabled, "GET", "/__lsf/admin/events/").is_none());
 }
 
+#[cfg(feature = "webhooks")]
 #[test]
 fn webhook_queueing_and_store_sync_work_through_unified_event_stream_with_zero_threads() {
     let (store, _clock, api) = event_log_api(EventOptions::default(), true);
@@ -1226,14 +1231,17 @@ fn reentrant_subscriber_delivers_strictly_increasing_seq_to_all_subscribers_and_
     let (_store, _clock, api) = event_log_api(EventOptions::default(), true);
     let api = Arc::new(api);
 
-    let sub_resp = api
-        .execute(
-            &OpContext::all_scopes(),
-            r#"mutation { webhookSubscriptionCreate(topic: PRODUCTS_UPDATE, webhookSubscription: { uri: "http://127.0.0.1:9/hooks" }) { webhookSubscription { id } userErrors { message } } }"#,
-            Map::new(),
-        )
-        .expect("webhookSubscriptionCreate succeeds");
-    assert!(!sub_resp.has_errors(), "{}", sub_resp.body);
+    #[cfg(feature = "webhooks")]
+    {
+        let sub_resp = api
+            .execute(
+                &OpContext::all_scopes(),
+                r#"mutation { webhookSubscriptionCreate(topic: PRODUCTS_UPDATE, webhookSubscription: { uri: "http://127.0.0.1:9/hooks" }) { webhookSubscription { id } userErrors { message } } }"#,
+                Map::new(),
+            )
+            .expect("webhookSubscriptionCreate succeeds");
+        assert!(!sub_resp.has_errors(), "{}", sub_resp.body);
+    }
 
     let gid = api.view(None).unwrap().list("Product")[0]["id"]
         .as_str()
@@ -1288,10 +1296,13 @@ fn reentrant_subscriber_delivers_strictly_increasing_seq_to_all_subscribers_and_
     // Webhooks must also be queued in exact [seq 1, seq 2] order.
     let logged = api.events_since(0, &EventFilter::default()).events;
     assert_eq!(logged.len(), 2);
-    let deliveries = api.webhooks().deliveries().list(&DeliveryFilter::default());
-    assert_eq!(deliveries.len(), 2);
-    assert_eq!(deliveries[0].event_id, logged[0].id);
-    assert_eq!(deliveries[1].event_id, logged[1].id);
+    #[cfg(feature = "webhooks")]
+    {
+        let deliveries = api.webhooks().deliveries().list(&DeliveryFilter::default());
+        assert_eq!(deliveries.len(), 2);
+        assert_eq!(deliveries[0].event_id, logged[0].id);
+        assert_eq!(deliveries[1].event_id, logged[1].id);
+    }
 }
 
 #[test]
@@ -1302,14 +1313,17 @@ fn concurrent_mutations_deliver_strictly_increasing_seq_to_all_subscribers_and_w
     let (_store, _clock, api) = event_log_api(EventOptions::default(), true);
     let api = Arc::new(api);
 
-    let sub_resp = api
-        .execute(
-            &OpContext::all_scopes(),
-            r#"mutation { webhookSubscriptionCreate(topic: PRODUCTS_UPDATE, webhookSubscription: { uri: "http://127.0.0.1:9/hooks" }) { webhookSubscription { id } userErrors { message } } }"#,
-            Map::new(),
-        )
-        .expect("webhookSubscriptionCreate succeeds");
-    assert!(!sub_resp.has_errors(), "{}", sub_resp.body);
+    #[cfg(feature = "webhooks")]
+    {
+        let sub_resp = api
+            .execute(
+                &OpContext::all_scopes(),
+                r#"mutation { webhookSubscriptionCreate(topic: PRODUCTS_UPDATE, webhookSubscription: { uri: "http://127.0.0.1:9/hooks" }) { webhookSubscription { id } userErrors { message } } }"#,
+                Map::new(),
+            )
+            .expect("webhookSubscriptionCreate succeeds");
+        assert!(!sub_resp.has_errors(), "{}", sub_resp.body);
+    }
 
     let products: Vec<String> = api
         .view(None)
@@ -1375,10 +1389,13 @@ fn concurrent_mutations_deliver_strictly_increasing_seq_to_all_subscribers_and_w
     // Webhook deliveries must also follow the exact monotonic event sequence with zero inversions.
     let logged = api.events_since(0, &EventFilter::default()).events;
     assert_eq!(logged.len(), total as usize);
-    let deliveries = api.webhooks().deliveries().list(&DeliveryFilter::default());
-    assert_eq!(deliveries.len(), total as usize);
-    for (delivery, event) in deliveries.iter().zip(&logged) {
-        assert_eq!(delivery.event_id, event.id);
+    #[cfg(feature = "webhooks")]
+    {
+        let deliveries = api.webhooks().deliveries().list(&DeliveryFilter::default());
+        assert_eq!(deliveries.len(), total as usize);
+        for (delivery, event) in deliveries.iter().zip(&logged) {
+            assert_eq!(delivery.event_id, event.id);
+        }
     }
 }
 
@@ -1521,14 +1538,17 @@ fn concurrent_auth_effects_and_reentrant_subscribers_preserve_order_without_dead
 fn panicking_subscriber_does_not_drop_webhooks_later_subscribers_or_subsequent_events() {
     let (_store, _clock, api) = event_log_api(EventOptions::default(), true);
 
-    let sub_resp = api
-        .execute(
-            &OpContext::all_scopes(),
-            r#"mutation { webhookSubscriptionCreate(topic: PRODUCTS_UPDATE, webhookSubscription: { uri: "http://127.0.0.1:9/hooks" }) { webhookSubscription { id } userErrors { message } } }"#,
-            Map::new(),
-        )
-        .expect("webhookSubscriptionCreate succeeds");
-    assert!(!sub_resp.has_errors(), "{}", sub_resp.body);
+    #[cfg(feature = "webhooks")]
+    {
+        let sub_resp = api
+            .execute(
+                &OpContext::all_scopes(),
+                r#"mutation { webhookSubscriptionCreate(topic: PRODUCTS_UPDATE, webhookSubscription: { uri: "http://127.0.0.1:9/hooks" }) { webhookSubscription { id } userErrors { message } } }"#,
+                Map::new(),
+            )
+            .expect("webhookSubscriptionCreate succeeds");
+        assert!(!sub_resp.has_errors(), "{}", sub_resp.body);
+    }
 
     let gid = api.view(None).unwrap().list("Product")[0]["id"]
         .as_str()
@@ -1577,8 +1597,11 @@ fn panicking_subscriber_does_not_drop_webhooks_later_subscribers_or_subsequent_e
 
     assert_eq!(*seen_b.lock().unwrap(), vec![1, 2]);
 
-    let deliveries = api.webhooks().deliveries().list(&DeliveryFilter::default());
-    assert_eq!(deliveries.len(), 2);
-    assert_eq!(deliveries[0].event_id, first.events[0].id);
-    assert_eq!(deliveries[1].event_id, second.events[0].id);
+    #[cfg(feature = "webhooks")]
+    {
+        let deliveries = api.webhooks().deliveries().list(&DeliveryFilter::default());
+        assert_eq!(deliveries.len(), 2);
+        assert_eq!(deliveries[0].event_id, first.events[0].id);
+        assert_eq!(deliveries[1].event_id, second.events[0].id);
+    }
 }

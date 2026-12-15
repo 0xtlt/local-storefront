@@ -5,13 +5,10 @@
 //! `User-Agent: Shopify-Captain-Hook` is what Shopify's delivery service sends; Shopify's docs do
 //! not name it (Cloudflare Radar's directory of verified bots does).
 
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use chrono::{DateTime, Utc};
 
 use crate::auth::signing::webhook_hmac;
+pub use crate::runtime::IdGen;
 
 /// The `User-Agent` of Shopify's webhook deliveries.
 pub const USER_AGENT: &str = "Shopify-Captain-Hook";
@@ -56,96 +53,6 @@ pub fn headers(values: &HeaderValues, secret: &str, body: &[u8]) -> Vec<(String,
 /// `X-Shopify-Triggered-At`, as Shopify writes it: `2025-07-10T16:15:47.000000Z`.
 pub fn triggered_at(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
-}
-
-/// Instance-owned UUID (version 4) generator for `X-Shopify-Webhook-Id`, `X-Shopify-Event-Id`,
-/// and `X-Request-Id`.
-///
-/// With a seed ([`IdGen::seeded`]), produces a deterministic sequence of UUIDs independent of
-/// wall clock, process id, or other instances. Without a seed ([`IdGen::random`]), draws
-/// per-instance OS randomness from [`RandomState`] and advances a per-instance atomic counter
-/// with zero process-global mutable state.
-#[derive(Debug)]
-pub struct IdGen {
-    seed_high: u64,
-    seed_low: u64,
-    counter: AtomicU64,
-}
-
-impl Default for IdGen {
-    fn default() -> IdGen {
-        IdGen::random()
-    }
-}
-
-impl IdGen {
-    /// Creates an [`IdGen`] seeded from OS randomness (unique per instance, zero global state).
-    pub fn random() -> IdGen {
-        let random = RandomState::new();
-        let mut first = random.build_hasher();
-        first.write_u64(0x243f_6a88_85a3_08d3);
-        let seed_high = first.finish();
-        let mut second = random.build_hasher();
-        second.write_u64(seed_high);
-        second.write_u64(0x1319_8a2e_0370_7344);
-        let seed_low = second.finish();
-        IdGen {
-            seed_high,
-            seed_low,
-            counter: AtomicU64::new(0),
-        }
-    }
-
-    /// Creates a deterministic [`IdGen`] from `seed`. Two generators with the same seed produce
-    /// the exact same UUID sequence without interfering with each other.
-    pub fn seeded(seed: u64) -> IdGen {
-        let seed_high = splitmix64(seed);
-        let seed_low = splitmix64(seed_high ^ 0x9e37_79b9_7f4a_7c15);
-        IdGen {
-            seed_high,
-            seed_low,
-            counter: AtomicU64::new(0),
-        }
-    }
-
-    /// Creates a deterministic [`IdGen`] when `seed` is `Some`, or a random per-instance one when
-    /// `None`.
-    pub fn from_seed(seed: Option<u64>) -> IdGen {
-        seed.map_or_else(IdGen::random, IdGen::seeded)
-    }
-
-    /// Returns the next UUID (version 4) string from this generator.
-    pub fn next_id(&self) -> String {
-        let count = self.counter.fetch_add(1, Ordering::Relaxed);
-        let high = splitmix64(self.seed_high ^ count.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let low = splitmix64(self.seed_low ^ high ^ count.rotate_left(32));
-        format_uuid_v4(high, low)
-    }
-}
-
-fn splitmix64(mut x: u64) -> u64 {
-    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut z = x;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
-fn format_uuid_v4(high: u64, low: u64) -> String {
-    let mut bytes = [0u8; 16];
-    bytes[..8].copy_from_slice(&high.to_be_bytes());
-    bytes[8..].copy_from_slice(&low.to_be_bytes());
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
 }
 
 /// A new random id in the form of a UUID (version 4), for `X-Shopify-Webhook-Id` and
