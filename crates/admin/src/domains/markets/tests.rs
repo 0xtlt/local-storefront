@@ -1771,20 +1771,25 @@ fn listings_follow_what_is_published_on_a_channel() {
         .iter()
         .find(|event| event.topic == "product_listings/add")
         .expect("product_listings/add");
-    let built = crate::webhooks::payload::payload(
-        "product_listings/add",
-        listing.snapshot.as_ref().unwrap(),
-        &crate::api::samples::ShopLookup(&shop),
-    )
-    .unwrap();
-    assert_eq!(
-        built["product_listing"]["product_id"],
-        json!(crate::state::parse_gid(&product).unwrap().1)
-    );
-    assert_eq!(
-        built["product_listing"]["published_at"],
-        json!("2026-10-31T12:00:00Z")
-    );
+    #[cfg(feature = "webhooks")]
+    {
+        let built = crate::webhooks::payload::payload(
+            "product_listings/add",
+            listing.snapshot.as_ref().unwrap(),
+            &crate::api::samples::ShopLookup(&shop),
+        )
+        .unwrap();
+        assert_eq!(
+            built["product_listing"]["product_id"],
+            json!(crate::state::parse_gid(&product).unwrap().1)
+        );
+        assert_eq!(
+            built["product_listing"]["published_at"],
+            json!("2026-10-31T12:00:00Z")
+        );
+    }
+    #[cfg(not(feature = "webhooks"))]
+    let _ = listing;
     let errors = refused(
         &mut shop,
         publish,
@@ -1882,16 +1887,21 @@ fn a_future_publish_date_on_a_channel_schedules_the_listing() {
         .iter()
         .find(|event| event.topic == "scheduled_product_listings/add")
         .expect("scheduled_product_listings/add");
-    let built = crate::webhooks::payload::payload(
-        "scheduled_product_listings/add",
-        scheduled.snapshot.as_ref().unwrap(),
-        &crate::api::samples::ShopLookup(&shop),
-    )
-    .unwrap();
-    assert_eq!(
-        built["scheduled_product_listing"]["publish_at"],
-        json!("2026-11-02T09:00:00Z")
-    );
+    #[cfg(feature = "webhooks")]
+    {
+        let built = crate::webhooks::payload::payload(
+            "scheduled_product_listings/add",
+            scheduled.snapshot.as_ref().unwrap(),
+            &crate::api::samples::ShopLookup(&shop),
+        )
+        .unwrap();
+        assert_eq!(
+            built["scheduled_product_listing"]["publish_at"],
+            json!("2026-11-02T09:00:00Z")
+        );
+    }
+    #[cfg(not(feature = "webhooks"))]
+    let _ = scheduled;
     assert!(
         !emitted
             .iter()

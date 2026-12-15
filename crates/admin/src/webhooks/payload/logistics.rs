@@ -21,7 +21,7 @@ use super::{
 
 /// The key of the event context in an event's snapshot: what a change was about (the items it
 /// added, the quantities it changed).
-pub const LOGISTICS_EVENT: &str = "lsfLogistics";
+pub use crate::state::event_keys::LOGISTICS_EVENT;
 
 /// The context of the event a record's payload is built for.
 fn context(record: &Map<String, Value>) -> Map<String, Value> {

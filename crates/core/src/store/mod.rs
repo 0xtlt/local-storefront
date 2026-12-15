@@ -9,6 +9,7 @@ mod country_names;
 mod date;
 pub mod definitions;
 pub mod demo;
+#[cfg(feature = "validation")]
 #[doc(hidden)]
 pub mod docs;
 pub mod load;
@@ -1306,6 +1307,20 @@ impl Store {
         load::load(source, options)
     }
 
+    /// Loads a store from `source` with `options` without running structural JSON Schema
+    /// validation.
+    ///
+    /// Assumes trusted valid JSON and skips first-call schema validator compilation even when
+    /// the `validation` feature is enabled. Valid fixtures produce identical stores and
+    /// deterministic IDs compared to [`Store::load`], whereas invalid or unknown nested fields
+    /// fail serde deserialization directly without per-field salvage diagnostics.
+    pub fn load_unchecked(
+        source: &load::DataSource,
+        options: &load::LoadOptions,
+    ) -> (Store, crate::diagnostics::Diagnostics) {
+        load::load_unchecked(source, options)
+    }
+
     /// Loads and validates a store from a data directory on disk with default options.
     pub fn from_dir(path: impl AsRef<Path>) -> (Store, crate::diagnostics::Diagnostics) {
         Self::from_dir_with(path, &load::LoadOptions::default())
@@ -1333,6 +1348,20 @@ impl Store {
         options: &load::LoadOptions,
     ) -> (Store, crate::diagnostics::Diagnostics) {
         load::load(&load::DataSource::Json(value), options)
+    }
+
+    /// Loads a store from an in-memory JSON value without running structural JSON Schema
+    /// validation.
+    ///
+    /// Assumes trusted valid JSON and skips first-call schema validator compilation even when
+    /// the `validation` feature is enabled. Valid fixtures produce identical stores and
+    /// deterministic IDs compared to [`Store::from_json`], whereas invalid or unknown nested
+    /// fields fail serde deserialization directly without per-field salvage diagnostics.
+    pub fn from_json_unchecked(value: Json) -> (Store, crate::diagnostics::Diagnostics) {
+        load::load_unchecked(
+            &load::DataSource::Json(value),
+            &load::LoadOptions::default(),
+        )
     }
 
     /// The size of an image known to the store, used to draw a placeholder of the right

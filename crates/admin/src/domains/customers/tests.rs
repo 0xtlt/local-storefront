@@ -1596,6 +1596,7 @@ fn product_subscriber_status_reflects_subscription_contracts_and_segments() {
     ));
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn identity_provider_subject_delete_unlinks_subject_and_handles_not_found_in_2027_01() {
     use crate::domains::test_support::run_version;

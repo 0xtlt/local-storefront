@@ -84,6 +84,7 @@ fn required_undeclared_implied_and_unknown_scopes_are_not_revoked() {
     assert!(topics(&mut shop).is_empty());
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn a_write_scope_is_downgraded_to_its_read_scope_in_2027_01() {
     let mut shop = shop();
@@ -596,6 +597,7 @@ fn the_queries_of_the_platform_answer_every_main_field_without_a_default() {
     );
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn rollout_change_apply_result_is_null_before_apply_and_populated_after_in_2027_01() {
     use crate::domains::test_support::run_version;

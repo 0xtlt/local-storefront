@@ -1084,6 +1084,7 @@ fn channel(shop: &mut crate::state::ShopState) -> (String, String) {
 }
 
 /// Publishes a product on a publication.
+#[cfg(feature = "webhooks")]
 fn publish(shop: &mut crate::state::ShopState, product: &str, publication: &str) {
     let answer = run_with(
         shop,
@@ -1094,6 +1095,7 @@ fn publish(shop: &mut crate::state::ShopState, product: &str, publication: &str)
 }
 
 /// The payload of an event as the webhooks build it.
+#[cfg(feature = "webhooks")]
 fn event_payload(shop: &crate::state::ShopState, event: &crate::state::Event) -> serde_json::Value {
     let record = event
         .snapshot
@@ -1108,6 +1110,7 @@ fn event_payload(shop: &crate::state::ShopState, event: &crate::state::Event) ->
     .unwrap()
 }
 
+#[cfg(feature = "webhooks")]
 #[test]
 fn a_product_feed_syncs_the_products_of_its_channel() {
     let mut shop = demo();
@@ -1327,6 +1330,7 @@ fn the_extras_queries_answer_without_defaults_on_the_demo_store() {
 /// A condition made with `metafieldInteger` (removed in 2027-01) answered there as the first
 /// possible type of the interface, `…MetafieldBoolean`, with the id of an `Integer` one: it
 /// reads as `…MetafieldInt`, the type that "replaces this one entirely".
+#[cfg(feature = "rc-version")]
 #[test]
 fn an_integer_metafield_condition_reads_as_its_replacement_in_2027_01() {
     let mut shop = demo();

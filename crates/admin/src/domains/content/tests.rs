@@ -2056,6 +2056,7 @@ fn metafield_changes_on_a_customer_move_its_updated_at() {
 }
 
 /// Runs a GraphQL request against the 2027-01 Admin API schema and resolver.
+#[cfg(feature = "rc-version")]
 fn run_2027_01(shop: &mut ShopState, query: &str, variables: Value) -> Value {
     let version = crate::version::ApiVersion::get("2027-01").unwrap();
     let mut resolver = ShopResolver::new(shop, Registry::standard()).with_version(version);
@@ -2068,6 +2069,7 @@ fn run_2027_01(shop: &mut ShopState, query: &str, variables: Value) -> Value {
     answer.to_json()
 }
 
+#[cfg(feature = "rc-version")]
 const FILE_CREATE_2027: &str = "mutation($files: [FileCreateInput!]!) { fileCreate(files: $files) {
     files {
         __typename id name path parentDirectoryId alt fileStatus fileErrors { code }
@@ -2078,6 +2080,7 @@ const FILE_CREATE_2027: &str = "mutation($files: [FileCreateInput!]!) { fileCrea
     userErrors { field message code }
 } }";
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn creates_nested_directories_files_and_queries_by_identifier_and_count_in_2027_01() {
     let mut shop = rich();
@@ -2320,6 +2323,7 @@ fn creates_nested_directories_files_and_queries_by_identifier_and_count_in_2027_
     );
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn updates_moves_renames_and_deletes_directories_and_files_in_2027_01() {
     let mut shop = rich();
@@ -2474,6 +2478,7 @@ fn updates_moves_renames_and_deletes_directories_and_files_in_2027_01() {
     );
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn enforces_directory_and_path_error_codes_in_2027_01() {
     let mut shop = rich();
@@ -2652,6 +2657,7 @@ fn enforces_directory_and_path_error_codes_in_2027_01() {
     assert_eq!(delete_codes, ["BLANK", "INVALID", "FILE_DOES_NOT_EXIST"]);
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn file_update_blank_filename_uses_version_compatible_error_code() {
     let mut shop = rich();
@@ -2703,6 +2709,7 @@ fn file_update_blank_filename_uses_version_compatible_error_code() {
     );
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn file_path_collisions_hold_across_api_versions_and_directory_entries() {
     let mut shop = rich();
@@ -2753,6 +2760,7 @@ fn file_path_collisions_hold_across_api_versions_and_directory_entries() {
     );
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn replace_across_file_types_is_rejected_without_creating_duplicate_paths() {
     let mut shop = rich();
@@ -2844,6 +2852,7 @@ fn replace_across_file_types_is_rejected_without_creating_duplicate_paths() {
     assert_eq!(count_total(&mut shop), total_before);
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn metaobject_definition_analytics_queryable_capability_in_2027_01() {
     use crate::domains::test_support::{demo, run_version};

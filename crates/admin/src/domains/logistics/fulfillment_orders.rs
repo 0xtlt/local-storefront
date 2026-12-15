@@ -45,8 +45,8 @@ use crate::domains::orders::model;
 use crate::graphql::{FieldContext, FieldError, Output};
 use crate::outbox::{self, Channel, Entry};
 use crate::resolve::{Mutation, Obj, Registry, ShopResolver, UserError, payload};
+use crate::state::event_keys::FULFILLMENT_ORDER_EVENT;
 use crate::state::{Record, ShopState};
-use crate::webhooks::payload::FULFILLMENT_ORDER_EVENT;
 
 pub fn register(registry: &mut Registry) {
     registry

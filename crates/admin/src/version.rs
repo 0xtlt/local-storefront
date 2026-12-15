@@ -9,7 +9,7 @@
 //! (`tests/fixtures/webhooks/examples-<version>.json`). Each module parses its part the first
 //! time a request of the version needs it: [`crate::schema::for_version`],
 //! [`crate::auth::scopes::for_version`], `crate::search::for_version`,
-//! [`crate::webhooks::topics::for_version`]. The records are one store for every version; where a
+//! `crate::webhooks::topics::for_version`. The records are one store for every version; where a
 //! version shows a field differently, its [`Adapter`]s say how (see [`adapt`]).
 //!
 //! **Which version answers.** Shopify serves each version it supports at
@@ -83,9 +83,10 @@ pub(crate) struct Files {
     /// `search.json`: the filters the `query` argument of each connection documents.
     pub search: &'static str,
     /// `topics.json`: its `WebhookSubscriptionTopic` values.
+    #[cfg(feature = "webhooks")]
     pub topics: &'static str,
     /// Shopify's example payloads of the webhooks lsf builds, which the tests compare with.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "webhooks"))]
     pub webhook_examples: &'static str,
 }
 
@@ -108,8 +109,9 @@ macro_rules! version {
                 schema: include_bytes!(concat!(env!("OUT_DIR"), "/admin-", $name, ".schema.lz4")),
                 access: include_str!(concat!("../schemas/admin/", $name, "/access.json")),
                 search: include_str!(concat!("../schemas/admin/", $name, "/search.json")),
+                #[cfg(feature = "webhooks")]
                 topics: include_str!(concat!("../schemas/admin/", $name, "/topics.json")),
-                #[cfg(test)]
+                #[cfg(all(test, feature = "webhooks"))]
                 webhook_examples: include_str!(concat!(
                     "../tests/fixtures/webhooks/examples-",
                     $name,
@@ -121,7 +123,11 @@ macro_rules! version {
 }
 
 /// How many versions lsf knows: the length of `KNOWN`.
+#[cfg(feature = "rc-version")]
 pub const COUNT: usize = 2;
+/// How many versions lsf knows: the length of `KNOWN`.
+#[cfg(not(feature = "rc-version"))]
+pub const COUNT: usize = 1;
 
 /// Every version lsf knows, oldest first: its name, its status, its files, its adapters. Adding a
 /// version is a line here, once `mise run admin:version -- <version>` wrote its files (see "Add
@@ -129,6 +135,7 @@ pub const COUNT: usize = 2;
 static KNOWN: [Entry; COUNT] = [
     version!("2026-10", Stable, &[]),
     // The release candidate: served with `--admin-versions 2026-10,2027-01`.
+    #[cfg(feature = "rc-version")]
     version!("2027-01", ReleaseCandidate, adapt::V2027_01),
 ];
 
@@ -524,6 +531,19 @@ mod tests {
             Some("2026-10")
         );
         assert_eq!(ApiVersion::get("1999-01"), None);
+        #[cfg(feature = "rc-version")]
+        {
+            assert_eq!(COUNT, 2);
+            assert_eq!(
+                ApiVersion::get("2027-01").map(ApiVersion::name),
+                Some("2027-01")
+            );
+        }
+        #[cfg(not(feature = "rc-version"))]
+        {
+            assert_eq!(COUNT, 1);
+            assert_eq!(ApiVersion::get("2027-01"), None);
+        }
         for version in ApiVersion::all() {
             assert_eq!(ApiVersion::all().nth(version.index()), Some(version));
         }

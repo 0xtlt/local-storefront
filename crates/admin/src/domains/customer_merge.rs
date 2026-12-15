@@ -901,13 +901,18 @@ mod tests {
             .iter()
             .find(|event| event.topic == "customers/purchasing_summary")
             .unwrap();
-        let payload = crate::webhooks::payload::payload(
-            "customers/purchasing_summary",
-            summary.snapshot.as_ref().unwrap(),
-            &crate::api::samples::ShopLookup(&shop),
-        )
-        .unwrap();
-        assert_eq!(payload["customerId"], json!(jane));
-        assert_eq!(payload["numberOfOrders"], 1);
+        #[cfg(feature = "webhooks")]
+        {
+            let payload = crate::webhooks::payload::payload(
+                "customers/purchasing_summary",
+                summary.snapshot.as_ref().unwrap(),
+                &crate::api::samples::ShopLookup(&shop),
+            )
+            .unwrap();
+            assert_eq!(payload["customerId"], json!(jane));
+            assert_eq!(payload["numberOfOrders"], 1);
+        }
+        #[cfg(not(feature = "webhooks"))]
+        let _ = (summary, jane);
     }
 }

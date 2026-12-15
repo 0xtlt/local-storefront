@@ -1125,11 +1125,9 @@ pub(super) fn order_transaction(record: &Map<String, Value>) -> Value {
 /// The fields of an order edit lsf keeps on the committed `CalculatedOrder` for
 /// `orders/edited`: when it was committed, whether the customer was to be notified, the staff
 /// note, and the line items added and removed (`[{id, delta}]`).
-pub const EDIT_COMMITTED_AT: &str = "lsfCommittedAt";
-pub const EDIT_NOTIFY_CUSTOMER: &str = "lsfNotifyCustomer";
-pub const EDIT_STAFF_NOTE: &str = "lsfStaffNote";
-pub const EDIT_ADDITIONS: &str = "lsfAdditions";
-pub const EDIT_REMOVALS: &str = "lsfRemovals";
+pub use crate::state::event_keys::{
+    EDIT_ADDITIONS, EDIT_COMMITTED_AT, EDIT_NOTIFY_CUSTOMER, EDIT_REMOVALS, EDIT_STAFF_NOTE,
+};
 
 /// `[{id, delta}]` with REST's numeric ids.
 fn deltas(value: &Value) -> Value {
@@ -1227,7 +1225,7 @@ fn fulfillment_order_ref(reference: &Value, lookup: &dyn Lookup) -> Value {
 
 /// The context of a fulfillment order topic lsf keeps on the fulfillment order it is about: the
 /// other fulfillment orders and line items of the change (`lsfEvent`).
-pub const FULFILLMENT_ORDER_EVENT: &str = "lsfEvent";
+pub use crate::state::event_keys::FULFILLMENT_ORDER_EVENT;
 
 /// `[{id, quantity}]` of fulfillment order line items.
 fn line_quantities(value: &Value) -> Value {

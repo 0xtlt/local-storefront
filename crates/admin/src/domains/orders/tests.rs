@@ -1603,30 +1603,35 @@ fn a_completed_draft_keeps_its_discounts_as_manual_applications() {
         json!(1)
     );
     let order_id = order["id"].as_str().unwrap().to_string();
-    let rest = payload_of(&shop, "orders/create", &order_id);
-    assert_eq!(rest["total_discounts"], json!(money(500 + order_discount)));
-    assert_eq!(rest["discount_applications"][0]["type"], json!("manual"));
-    assert_eq!(
-        rest["discount_applications"][0]["target_selection"],
-        json!("explicit")
-    );
-    assert_eq!(
-        rest["discount_applications"][1]["value_type"],
-        json!("percentage")
-    );
-    assert_eq!(rest["discount_applications"][1]["title"], json!("Spring"));
-    assert_eq!(
-        rest["line_items"][0]["discount_allocations"][0]["discount_application_index"],
-        json!(0)
-    );
-    let rest_allocated: i64 = rest["line_items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|line| line["discount_allocations"].as_array().unwrap().clone())
-        .map(|allocation| crate::state::value::cents(Some(&allocation["amount"])))
-        .sum();
-    assert_eq!(rest_allocated, 500 + order_discount);
+    #[cfg(feature = "webhooks")]
+    {
+        let rest = payload_of(&shop, "orders/create", &order_id);
+        assert_eq!(rest["total_discounts"], json!(money(500 + order_discount)));
+        assert_eq!(rest["discount_applications"][0]["type"], json!("manual"));
+        assert_eq!(
+            rest["discount_applications"][0]["target_selection"],
+            json!("explicit")
+        );
+        assert_eq!(
+            rest["discount_applications"][1]["value_type"],
+            json!("percentage")
+        );
+        assert_eq!(rest["discount_applications"][1]["title"], json!("Spring"));
+        assert_eq!(
+            rest["line_items"][0]["discount_allocations"][0]["discount_application_index"],
+            json!(0)
+        );
+        let rest_allocated: i64 = rest["line_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|line| line["discount_allocations"].as_array().unwrap().clone())
+            .map(|allocation| crate::state::value::cents(Some(&allocation["amount"])))
+            .sum();
+        assert_eq!(rest_allocated, 500 + order_discount);
+    }
+    #[cfg(not(feature = "webhooks"))]
+    let _ = (order_id, order_discount);
 }
 
 #[test]
@@ -1683,12 +1688,14 @@ fn draft_orders_answer_shopifys_errors_and_are_deleted() {
 }
 
 /// The payload of an event of the shop, as the webhooks build it.
+#[cfg(feature = "webhooks")]
 fn payload_of(shop: &ShopState, topic: &str, gid: &str) -> Value {
     let record = shop.get(gid).unwrap_or_else(|| panic!("no record {gid}"));
     crate::webhooks::payload::payload(topic, record, &crate::api::samples::ShopLookup(shop))
         .unwrap_or_else(|| panic!("no payload for {topic}"))
 }
 
+#[cfg(feature = "webhooks")]
 #[test]
 fn the_events_of_the_family_have_their_payloads() {
     let mut shop = demo();
@@ -1846,10 +1853,13 @@ fn a_fulfillment_service_receives_accepts_and_cancels_requests() {
     );
     let (topic, gid) = events(&mut shop).remove(0);
     assert_eq!(topic, "fulfillment_orders/fulfillment_request_accepted");
+    #[cfg(feature = "webhooks")]
     assert_eq!(
         payload_of(&shop, &topic, &gid)["message"],
         json!("Ships tomorrow")
     );
+    #[cfg(not(feature = "webhooks"))]
+    let _ = gid;
     let twice = run(
         &mut shop,
         "mutation($id: ID!) { fulfillmentOrderAcceptFulfillmentRequest(id: $id) { userErrors { field message } } }",
@@ -1865,15 +1875,20 @@ fn a_fulfillment_service_receives_accepts_and_cancels_requests() {
         json!({"id": fo}),
     );
     let (topic, gid) = events(&mut shop).remove(0);
-    let built = payload_of(&shop, &topic, &gid);
-    assert_eq!(
-        built["fulfillment_order"]["request_status"],
-        json!("cancellation_request")
-    );
-    assert_eq!(
-        built["fulfillment_order_merchant_request"]["message"],
-        json!("Customer cancelled")
-    );
+    #[cfg(feature = "webhooks")]
+    {
+        let built = payload_of(&shop, &topic, &gid);
+        assert_eq!(
+            built["fulfillment_order"]["request_status"],
+            json!("cancellation_request")
+        );
+        assert_eq!(
+            built["fulfillment_order_merchant_request"]["message"],
+            json!("Customer cancelled")
+        );
+    }
+    #[cfg(not(feature = "webhooks"))]
+    let _ = (topic, gid);
     let accepted = run(
         &mut shop,
         "mutation($id: ID!) { fulfillmentOrderAcceptCancellationRequest(id: $id) { fulfillmentOrder { status requestStatus } userErrors { message } } }",
@@ -2490,15 +2505,20 @@ fn an_order_created_with_a_discount_code_records_its_application_and_allocations
         order["lineItems"]["nodes"][0]["discountAllocations"][0]["discountApplication"]["index"],
         json!(0)
     );
-    let payload = payload_of(&shop, "orders/create", &id);
-    assert_eq!(
-        payload["discount_applications"][0]["code"],
-        json!("SUMMER SALE")
-    );
-    assert_eq!(
-        payload["line_items"][0]["discount_allocations"][0]["amount"],
-        json!("3.00")
-    );
+    #[cfg(feature = "webhooks")]
+    {
+        let payload = payload_of(&shop, "orders/create", &id);
+        assert_eq!(
+            payload["discount_applications"][0]["code"],
+            json!("SUMMER SALE")
+        );
+        assert_eq!(
+            payload["line_items"][0]["discount_allocations"][0]["amount"],
+            json!("3.00")
+        );
+    }
+    #[cfg(not(feature = "webhooks"))]
+    let _ = id;
 
     // 5.00 off the order, spread over the lines by their totals (30 and 20).
     let (_, order) = create(
@@ -2969,17 +2989,22 @@ fn order_create_honors_presentment_currency_and_presentment_money() {
     );
 
     // `orders/create` webhook reflects both `presentment_currency` and `presentment_money`.
-    let webhook = payload_of(&shop, "orders/create", &order_id);
-    assert_eq!(webhook["currency"], json!("USD"));
-    assert_eq!(webhook["presentment_currency"], json!("EUR"));
-    let expected_rest_bag = json!({
-        "shop_money": {"amount": "110.40", "currency_code": "USD"},
-        "presentment_money": {"amount": "102.00", "currency_code": "EUR"},
-    });
-    assert_eq!(webhook["total_price_set"], expected_rest_bag);
-    assert_eq!(webhook["subtotal_price_set"], expected_rest_bag);
-    assert_eq!(webhook["total_line_items_price_set"], expected_rest_bag);
-    assert_eq!(webhook["line_items"][0]["price_set"], expected_rest_bag);
+    #[cfg(feature = "webhooks")]
+    {
+        let webhook = payload_of(&shop, "orders/create", &order_id);
+        assert_eq!(webhook["currency"], json!("USD"));
+        assert_eq!(webhook["presentment_currency"], json!("EUR"));
+        let expected_rest_bag = json!({
+            "shop_money": {"amount": "110.40", "currency_code": "USD"},
+            "presentment_money": {"amount": "102.00", "currency_code": "EUR"},
+        });
+        assert_eq!(webhook["total_price_set"], expected_rest_bag);
+        assert_eq!(webhook["subtotal_price_set"], expected_rest_bag);
+        assert_eq!(webhook["total_line_items_price_set"], expected_rest_bag);
+        assert_eq!(webhook["line_items"][0]["price_set"], expected_rest_bag);
+    }
+    #[cfg(not(feature = "webhooks"))]
+    let _ = order_id;
 }
 
 /// Multi-line, shipping, tax (explicit and rate-based) and transactions preserve exact
@@ -3433,6 +3458,7 @@ fn order_create_presentment_fallbacks_and_validation() {
     );
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn order_create_supports_variant_identifier_custom_id_and_id_in_2027_01() {
     use crate::domains::test_support::run_version;
@@ -3691,6 +3717,7 @@ fn order_create_supports_variant_identifier_custom_id_and_id_in_2027_01() {
     );
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn draft_orders_support_selling_plan_id_and_refuse_direct_completion_in_2027_01() {
     use crate::domains::test_support::run_version;
@@ -4138,6 +4165,7 @@ fn draft_orders_support_selling_plan_id_and_refuse_direct_completion_in_2027_01(
     );
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn fulfillment_order_destination_exposes_province_code_without_defaulting_in_2027_01() {
     use crate::domains::test_support::run_version;

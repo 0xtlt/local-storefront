@@ -34,8 +34,18 @@
 //!
 //! - `network` (default): enables HTTP webhook delivery workers (`ureq` + `rustls`, opt-in at
 //!   runtime via `AdminApi::start_webhook_dispatcher` or `AdminApi::with_webhook_dispatcher`) and
-//!   remote URL source prefetching.
+//!   remote URL source prefetching. Implies `webhooks`.
 //! - `embedded-ui` (default): embeds the local admin preview UI and offline GraphiQL assets.
+//! - `webhooks` (default): enables webhook subscriptions, payload builders, delivery logs,
+//!   GraphQL webhook mutations, and `/__lsf/webhooks/*` control endpoints.
+//! - `rc-version` (default): embeds the `2027-01` release-candidate Admin and Partner schemas
+//!   and adapters alongside `2026-10`.
+//! - `validation` (default): enables `lsf-core/validation` for structural JSON Schema store
+//!   validation and JSON metafield definition `schema` checks. When disabled, `Store::from_json`
+//!   and JSON metafield definition `schema` checks skip JSON Schema validation, assuming trusted
+//!   valid JSON (valid fixtures produce identical stores and deterministic IDs, whereas invalid or
+//!   unknown nested fields fail serde deserialization without per-field salvage diagnostics).
+//! - `image-probe` (default): enables `lsf-core/image-probe` for reading image header dimensions.
 //!
 //! Pure in-process embedders can depend on `lsf-admin` with `default-features = false`.
 //!
@@ -172,6 +182,7 @@ pub mod state;
 pub mod sync;
 pub mod throttle;
 pub mod version;
+#[cfg(feature = "webhooks")]
 pub mod webhooks;
 
 pub use api::{

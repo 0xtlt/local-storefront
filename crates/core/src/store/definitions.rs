@@ -652,6 +652,7 @@ fn build_validations(
                         .hint("provide a JSON Schema object or its JSON string");
                     continue;
                 };
+                #[cfg(feature = "validation")]
                 if let Err(err) = jsonschema::validator_for(&schema_json) {
                     diagnostics.error(
                         "invalid_validation",
@@ -1867,6 +1868,7 @@ fn check_item_validations(
             }
         }
         "json" => {
+            #[cfg(feature = "validation")]
             if let Some(schema_str) = find_validation(validations, "schema")
                 && let Ok(schema_json) = serde_json::from_str::<Json>(schema_str)
                 && let Ok(validator) = jsonschema::validator_for(&schema_json)
@@ -1886,6 +1888,8 @@ fn check_item_validations(
                     );
                 }
             }
+            #[cfg(not(feature = "validation"))]
+            let _ = (value, validations, origin, diagnostics);
         }
         "file_reference" => {
             if let Some(path) = value.as_str()

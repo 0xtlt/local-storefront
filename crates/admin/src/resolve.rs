@@ -53,6 +53,7 @@ use crate::runtime::AdminRuntime;
 use crate::schema::{Kind, Schema, TypeRef};
 use crate::state::{Record, ShopState, gid_number, gid_type, parse_gid};
 use crate::version::{ApiVersion, adapt};
+#[cfg(feature = "webhooks")]
 use crate::webhooks::Webhooks;
 
 pub use mutation::{
@@ -188,6 +189,7 @@ pub struct ShopResolver<'a> {
     /// What the token grants; `None` grants every scope.
     grant: Option<&'a Grant>,
     /// The webhooks of the app, for the subscriptions the Admin API reads and writes.
+    #[cfg(feature = "webhooks")]
     webhooks: Option<&'a Webhooks>,
     /// The version of the request: its schema, its access table, its search filters, its
     /// adapters.
@@ -222,6 +224,7 @@ impl<'a> ShopResolver<'a> {
             registry,
             runtime: None,
             grant: None,
+            #[cfg(feature = "webhooks")]
             webhooks: None,
             version: ApiVersion::default_version(),
             #[cfg(test)]
@@ -293,6 +296,7 @@ impl<'a> ShopResolver<'a> {
     }
 
     /// Gives the webhooks of the app to the subscription queries and mutations.
+    #[cfg(feature = "webhooks")]
     pub fn with_webhooks(mut self, webhooks: &'a Webhooks) -> ShopResolver<'a> {
         self.webhooks = Some(webhooks);
         self
@@ -314,6 +318,7 @@ impl<'a> ShopResolver<'a> {
     }
 
     /// The webhooks of the app, when the server has them.
+    #[cfg(feature = "webhooks")]
     pub fn webhooks(&self) -> Option<&Webhooks> {
         self.webhooks
     }
@@ -1288,15 +1293,19 @@ impl ShopResolver<'_> {
             // back as it was before the mutation (`mutation::internal_error_with_id`).
             let savepoint = self.state.savepoint();
             let mut output = mutation::run(self, ctx);
+            #[cfg(feature = "webhooks")]
             let (webhooks, shop) = (self.webhooks, self.state.domain().to_string());
             let followed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // What follows a change on its own: listings, auto-publishing
                 // (`domains::markets`).
                 crate::domains::markets::after_mutation(self.state, start);
                 // The segments the customers it changed joined or left, and their sales.
+                #[cfg(feature = "webhooks")]
                 crate::domains::segments::follow(self.state, start, &|topic| {
                     webhooks.is_some_and(|webhooks| webhooks.subscribes(&shop, topic))
                 });
+                #[cfg(not(feature = "webhooks"))]
+                crate::domains::segments::follow(self.state, start, &|_| false);
                 // The product feeds' syncs, from the listings (`domains::catalog`).
                 crate::domains::catalog::after_mutation(self.state, start);
             }));

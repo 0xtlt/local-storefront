@@ -1569,14 +1569,19 @@ fn the_tax_app_is_configured_then_activated_and_then_locked() {
     super::tax::activate(&mut shop).unwrap();
     let events = shop.take_events();
     let last = events.last().unwrap();
-    let payload = crate::webhooks::payload::payload(
-        &last.topic,
-        shop.get(&last.gid).unwrap(),
-        &crate::api::samples::ShopLookup(&shop),
-    )
-    .unwrap();
-    assert_eq!(payload["active"], true);
-    assert_eq!(payload["name"], "lsf");
+    #[cfg(feature = "webhooks")]
+    {
+        let payload = crate::webhooks::payload::payload(
+            &last.topic,
+            shop.get(&last.gid).unwrap(),
+            &crate::api::samples::ShopLookup(&shop),
+        )
+        .unwrap();
+        assert_eq!(payload["active"], true);
+        assert_eq!(payload["name"], "lsf");
+    }
+    #[cfg(not(feature = "webhooks"))]
+    let _ = last;
     let locked = run(&mut shop, configure, json!({"ready": false}));
     assert_eq!(
         locked["data"]["taxAppConfigure"]["userErrors"][0]["code"],
@@ -1687,6 +1692,7 @@ fn a_credit_expiring_on_a_day_expires_at_the_shops_midnight() {
     );
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn store_credit_notes_persist_without_defaulting_and_reject_note_too_long_in_2027_01() {
     use crate::domains::test_support::run_version;

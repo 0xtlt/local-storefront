@@ -60,6 +60,7 @@ pub(crate) fn decode_preparsed(compressed: &[u8]) -> Result<Schema, String> {
 
 /// Decodes a delta LZ4-compressed pre-parsed schema binary built by `build.rs` on top of its
 /// LZ4-compressed base binary.
+#[cfg(feature = "rc-version")]
 pub(crate) fn decode_preparsed_delta(
     base_compressed: &[u8],
     delta_compressed: &[u8],
@@ -70,7 +71,7 @@ pub(crate) fn decode_preparsed_delta(
 }
 
 fn decompress_lz4(compressed: &[u8]) -> Result<Vec<u8>, String> {
-    lz4_flex::decompress_size_prepended(compressed).map_err(|error| error.to_string())
+    lz4_flex::block::decompress_size_prepended(compressed).map_err(|error| error.to_string())
 }
 
 impl Schema {
@@ -326,7 +327,12 @@ mod tests {
     #[test]
     fn preparsed_partner_schemas_match_runtime_sdl_parse() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        for version in ["2026-10", "2027-01"] {
+        let versions: &[&str] = if cfg!(feature = "rc-version") {
+            &["2026-10", "2027-01"]
+        } else {
+            &["2026-10"]
+        };
+        for &version in versions {
             let dir = root.join(format!("schemas/partner/{version}"));
             let sdl = std::fs::read_to_string(dir.join("partner.graphql"))
                 .expect("partner.graphql is present");

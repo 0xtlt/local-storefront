@@ -2148,7 +2148,7 @@ fn redeem_codes_delete(
     Ok(payload(json!({"job": job}), &[]))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rc-version"))]
 mod tests {
     use serde_json::{Value, json};
 

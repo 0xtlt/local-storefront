@@ -70,8 +70,12 @@ use crate::schema::Schema;
 use crate::state::{ShopState, gid_number, value};
 
 /// The versions lsf serves: 2026-07 and 2026-10 share `schemas/partner/2026-10`; 2027-01 uses
-/// `schemas/partner/2027-01`.
+/// `schemas/partner/2027-01` when the `rc-version` feature is enabled.
+#[cfg(feature = "rc-version")]
 pub const VERSIONS: [&str; 3] = ["2026-07", "2026-10", "2027-01"];
+/// The versions lsf serves: 2026-07 and 2026-10 share `schemas/partner/2026-10`.
+#[cfg(not(feature = "rc-version"))]
+pub const VERSIONS: [&str; 2] = ["2026-07", "2026-10"];
 
 /// The version lsf prints and documents: Shopify's latest stable one.
 pub const DEFAULT_VERSION: &str = "2026-10";
@@ -103,11 +107,14 @@ pub fn schema() -> &'static Schema {
 /// 2026-10's.
 pub fn schema_for(version: &str) -> &'static Schema {
     const BASE_LZ4: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/partner-2026-10.schema.lz4"));
+    #[cfg(feature = "rc-version")]
     const V2027_01_LZ4: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/partner-2027-01.schema.lz4"));
     static V2026_10: OnceLock<Schema> = OnceLock::new();
+    #[cfg(feature = "rc-version")]
     static V2027_01: OnceLock<Schema> = OnceLock::new();
     match version {
+        #[cfg(feature = "rc-version")]
         "2027-01" => V2027_01.get_or_init(|| {
             crate::schema::decode_preparsed_delta(BASE_LZ4, V2027_01_LZ4).unwrap_or_else(|error| {
                 panic!("the 2027-01 Partner API schema of lsf decodes: {error}")
@@ -726,6 +733,7 @@ mod tests {
                 .field("ThemeSale", "shopEmail")
                 .is_none()
         );
+        #[cfg(feature = "rc-version")]
         assert!(
             schema_for("2027-01")
                 .field("ThemeSale", "shopEmail")
@@ -760,7 +768,11 @@ mod tests {
             endpoint("http://127.0.0.1:9292", 1234567),
             "http://127.0.0.1:9292/1234567/api/2026-10/graphql.json"
         );
-        assert!(serves("2026-07") && serves("2026-10") && serves("2027-01"));
+        assert!(serves("2026-07") && serves("2026-10"));
+        #[cfg(feature = "rc-version")]
+        assert!(serves("2027-01"));
+        #[cfg(not(feature = "rc-version"))]
+        assert!(!serves("2027-01"));
         assert!(!serves("2026-04") && !serves("unstable"));
     }
 

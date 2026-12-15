@@ -17,14 +17,31 @@ exclude = ["schemas/admin/*/admin.graphql", "docs/"]
 all-features = true
 
 [features]
-default = ["network", "embedded-ui"]
+default = [
+    "network",
+    "embedded-ui",
+    "webhooks",
+    "rc-version",
+    "validation",
+    "image-probe",
+]
 # HTTP webhook delivery workers and remote URL source prefetching (`ureq` + `rustls`).
-network = ["dep:ureq"]
+network = ["webhooks", "dep:ureq"]
 # Embedded admin preview UI (`assets/admin/*`) and offline GraphiQL (`assets/graphiql/*`).
 embedded-ui = []
+# Webhook subscriptions, payload builders, delivery queues, HMAC headers, and `/__lsf/webhooks/*`.
+webhooks = []
+# Release-candidate API version (`2027-01`) Admin and Partner schemas and adapters.
+rc-version = []
+# Forward structural JSON Schema store validation and JSON metafield schema checks from `lsf-core`.
+validation = ["lsf-core/validation"]
+# Forward image header dimension probing from `lsf-core`.
+image-probe = ["lsf-core/image-probe"]
 
 [dependencies]
-lsf-core.workspace = true
+# Keep version in sync with [workspace.package] on release bumps (Cargo cannot disable default
+# features on an inherited workspace dependency that has default features enabled).
+lsf-core = { path = "../core", version = "0.4.0", default-features = false }
 indexmap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -63,6 +80,14 @@ serde_json.workspace = true
 brotli-decompressor = "6"
 
 [[test]]
+name = "admin_runtime"
+required-features = ["webhooks"]
+
+[[test]]
+name = "admin_versions"
+required-features = ["webhooks", "rc-version"]
+
+[[test]]
 name = "api"
 required-features = ["network", "embedded-ui"]
 
@@ -73,6 +98,10 @@ required-features = ["network"]
 [[test]]
 name = "catalog"
 required-features = ["network"]
+
+[[test]]
+name = "coverage"
+required-features = ["webhooks", "rc-version"]
 
 [[test]]
 name = "customers"
@@ -87,8 +116,16 @@ name = "orders"
 required-features = ["network"]
 
 [[test]]
+name = "partner"
+required-features = ["webhooks", "rc-version"]
+
+[[test]]
 name = "payments"
 required-features = ["network"]
+
+[[test]]
+name = "platform"
+required-features = ["webhooks"]
 
 [[test]]
 name = "pricing"

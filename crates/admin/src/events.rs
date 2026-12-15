@@ -15,7 +15,9 @@ use serde_json::Value;
 
 use crate::auth::oauth;
 use crate::state::Record;
+#[cfg(feature = "webhooks")]
 use crate::webhooks::events::PreparedAppEvent;
+#[cfg(feature = "webhooks")]
 use crate::webhooks::{PreparedDelivery, Webhooks};
 
 /// Maximum number of distinct causal chains tracked simultaneously in the cascade counter map.
@@ -227,7 +229,9 @@ pub struct SubscriptionId(u64);
 /// or event log lock.
 #[derive(Default)]
 pub(crate) struct PreparedDeliveries {
+    #[cfg(feature = "webhooks")]
     pub webhooks: Vec<PreparedDelivery>,
+    #[cfg(feature = "webhooks")]
     pub app_events: Vec<PreparedAppEvent>,
 }
 
@@ -511,7 +515,7 @@ impl EventLog {
     /// after finishing earlier sequence numbers. Each subscriber callback is isolated with
     /// `catch_unwind` so a panicking subscriber cannot drop webhooks, skip later subscribers, or
     /// abort the drain loop.
-    pub(crate) fn drain_dispatch_queue(&self, webhooks: &Webhooks) {
+    pub(crate) fn drain_dispatch_queue(&self, #[cfg(feature = "webhooks")] webhooks: &Webhooks) {
         let mut next_item = {
             let mut inner = lock(&self.inner);
             if inner.draining {
@@ -543,12 +547,17 @@ impl EventLog {
 
         loop {
             let DispatchItem { event, deliveries } = next_item;
-            if !deliveries.webhooks.is_empty() {
-                webhooks.dispatch_prepared(deliveries.webhooks);
+            #[cfg(feature = "webhooks")]
+            {
+                if !deliveries.webhooks.is_empty() {
+                    webhooks.dispatch_prepared(deliveries.webhooks);
+                }
+                for app_event in deliveries.app_events {
+                    webhooks.send_prepared_event(app_event);
+                }
             }
-            for app_event in deliveries.app_events {
-                webhooks.send_prepared_event(app_event);
-            }
+            #[cfg(not(feature = "webhooks"))]
+            let _ = deliveries;
             let subs: Vec<SubscriberFn> = {
                 let subs_guard = lock(&self.subscribers);
                 subs_guard

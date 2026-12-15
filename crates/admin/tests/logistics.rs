@@ -4,6 +4,7 @@
 
 mod support;
 
+#[cfg(feature = "webhooks")]
 use std::time::Duration;
 
 use lsf_admin::api::{AdminApi, AdminOptions, HttpRequest, ThrottleSetting};
@@ -12,6 +13,7 @@ use lsf_admin::graphql::{self, Request};
 use lsf_admin::resolve::{Registry, ShopResolver};
 use lsf_admin::state::ShopState;
 use lsf_admin::sync;
+#[cfg(feature = "webhooks")]
 use lsf_admin::webhooks::DeliveryOptions;
 use lsf_core::store::load::{DataSource, LoadOptions, load_with_overlays};
 use serde_json::{Value, json};
@@ -312,6 +314,7 @@ fn the_status_lists_the_logistics_mutations_and_the_outbox() {
             client_secret: "test-secret".to_string(),
             app_url: None,
             throttle: ThrottleSetting::Store,
+            #[cfg(feature = "webhooks")]
             delivery: DeliveryOptions {
                 timeout: Duration::from_secs(3),
                 retry_delays: Vec::new(),

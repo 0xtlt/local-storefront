@@ -1051,20 +1051,23 @@ mod tests {
         super::record_cart(&mut shop, &cart);
         let events = shop.take_events();
         assert_eq!(events[0].topic, "carts/create");
-        let payload = crate::webhooks::payload::payload(
-            "carts/create",
-            events[0].snapshot.as_ref().unwrap(),
-            &crate::api::samples::ShopLookup(&shop),
-        )
-        .unwrap();
-        assert_eq!(payload["token"], "c1");
-        assert_eq!(payload["line_items"][0]["quantity"], 3);
-        assert_eq!(
-            payload["line_items"][0]["properties"],
-            json!({"Engraving": "Hi"})
-        );
-        let price = &payload["line_items"][0]["price"];
-        assert!(price.as_str().unwrap().contains('.'), "{payload}");
+        #[cfg(feature = "webhooks")]
+        {
+            let payload = crate::webhooks::payload::payload(
+                "carts/create",
+                events[0].snapshot.as_ref().unwrap(),
+                &crate::api::samples::ShopLookup(&shop),
+            )
+            .unwrap();
+            assert_eq!(payload["token"], "c1");
+            assert_eq!(payload["line_items"][0]["quantity"], 3);
+            assert_eq!(
+                payload["line_items"][0]["properties"],
+                json!({"Engraving": "Hi"})
+            );
+            let price = &payload["line_items"][0]["price"];
+            assert!(price.as_str().unwrap().contains('.'), "{payload}");
+        }
         super::record_cart(&mut shop, &empty);
         assert_eq!(topics(&mut shop), ["carts/update"]);
     }
@@ -1104,15 +1107,20 @@ mod tests {
         super::record_checkout(&mut shop, &checkout);
         let events = shop.take_events();
         assert_eq!(events[0].topic, "checkouts/update");
-        let payload = crate::webhooks::payload::payload(
-            "checkouts/update",
-            shop.get(&id).unwrap(),
-            &crate::api::samples::ShopLookup(&shop),
-        )
-        .unwrap();
-        assert_eq!(payload["email"], "JANE.DOE@example.com");
-        assert_eq!(payload["customer"]["admin_graphql_api_id"], json!(jane));
-        assert_eq!(payload["cart_token"], "c1");
+        #[cfg(feature = "webhooks")]
+        {
+            let payload = crate::webhooks::payload::payload(
+                "checkouts/update",
+                shop.get(&id).unwrap(),
+                &crate::api::samples::ShopLookup(&shop),
+            )
+            .unwrap();
+            assert_eq!(payload["email"], "JANE.DOE@example.com");
+            assert_eq!(payload["customer"]["admin_graphql_api_id"], json!(jane));
+            assert_eq!(payload["cart_token"], "c1");
+        }
+        #[cfg(not(feature = "webhooks"))]
+        let _ = jane;
         // Nine minutes later: not yet. Eleven: abandoned, with its abandonment.
         later(&mut shop, 9);
         assert_eq!(
@@ -1210,13 +1218,16 @@ mod tests {
         assert_eq!(super::delete_expired(&mut shop), 1);
         let events = shop.take_events();
         assert_eq!(events[0].topic, "checkouts/delete");
-        let payload = crate::webhooks::payload::payload(
-            "checkouts/delete",
-            events[0].snapshot.as_ref().unwrap(),
-            &crate::api::samples::ShopLookup(&shop),
-        )
-        .unwrap();
-        assert_eq!(payload, json!({"id": parse_gid(&id).unwrap().1}));
+        #[cfg(feature = "webhooks")]
+        {
+            let payload = crate::webhooks::payload::payload(
+                "checkouts/delete",
+                events[0].snapshot.as_ref().unwrap(),
+                &crate::api::samples::ShopLookup(&shop),
+            )
+            .unwrap();
+            assert_eq!(payload, json!({"id": parse_gid(&id).unwrap().1}));
+        }
         assert_eq!(shop.count("Abandonment"), 0);
     }
 

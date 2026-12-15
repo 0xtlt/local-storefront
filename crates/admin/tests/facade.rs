@@ -5,9 +5,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
+#[cfg(feature = "rc-version")]
+use lsf_admin::Served;
 use lsf_admin::{
     AdminApi, AdminClock, AdminError, AdminOptions, ApiVersion, ExecuteError, HttpRequest, OpAuth,
-    OpCause, OpContext, OutboxChannel, Served, ThrottleSetting,
+    OpCause, OpContext, OutboxChannel, ThrottleSetting,
 };
 use lsf_core::Store;
 use serde_json::{Map, Value, json};
@@ -217,19 +219,22 @@ fn execute_enforces_scopes_tokens_shops_and_versions() {
     );
 
     // Unserved API version returns UnsupportedVersion.
-    let single_version =
-        frozen_api(true, ThrottleSetting::Off).with_versions(Served::parse("2026-10").unwrap());
-    let unserved = ApiVersion::all()
-        .find(|v| !single_version.versions().serves(*v))
-        .expect("workspace knows at least two API versions");
-    assert_eq!(
-        single_version.execute(
-            &OpContext::all_scopes().with_version(unserved),
-            "{ shop { name } }",
-            Map::new(),
-        ),
-        Err(ExecuteError::UnsupportedVersion(unserved))
-    );
+    #[cfg(feature = "rc-version")]
+    {
+        let single_version =
+            frozen_api(true, ThrottleSetting::Off).with_versions(Served::parse("2026-10").unwrap());
+        let unserved = ApiVersion::all()
+            .find(|v| !single_version.versions().serves(*v))
+            .expect("workspace knows at least two API versions");
+        assert_eq!(
+            single_version.execute(
+                &OpContext::all_scopes().with_version(unserved),
+                "{ shop { name } }",
+                Map::new(),
+            ),
+            Err(ExecuteError::UnsupportedVersion(unserved))
+        );
+    }
 }
 
 #[test]
@@ -434,7 +439,9 @@ fn control_routes_option_gates_lsf_endpoints_while_preserving_shopify_protocol()
         ("GET", "/__lsf/admin/app-bridge.js"),
         ("GET", "/__lsf/admin/resources"),
         ("GET", "/__lsf/admin/warnings"),
+        #[cfg(feature = "webhooks")]
         ("GET", "/__lsf/webhooks"),
+        #[cfg(feature = "webhooks")]
         ("POST", "/__lsf/webhooks/trigger"),
         ("GET", "/__lsf/graphiql"),
     ];

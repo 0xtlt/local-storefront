@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{Duration, TimeZone, Utc};
 use lsf_admin::throttle::Plan;
+#[cfg(feature = "webhooks")]
 use lsf_admin::webhooks::DeliveryFilter;
 use lsf_admin::{
     AdminApi, AdminClock, AdminError, AdminEvent, AdminOptions, EventFilter, EventOptions,
@@ -78,22 +79,25 @@ fn load_fixture_preserves_gids_and_timestamps_updates_indexes_refreshes_sync_and
     api.sync_store(Arc::clone(&store));
 
     // Register a GraphQL webhook subscription so we also verify zero webhook deliveries.
-    let sub = api
-        .execute(
-            &OpContext::all_scopes(),
-            r#"mutation {
-                webhookSubscriptionCreate(
-                    topic: PRODUCTS_CREATE,
-                    webhookSubscription: { uri: "http://127.0.0.1:9/hooks" }
-                ) {
-                    webhookSubscription { id }
-                    userErrors { message }
-                }
-            }"#,
-            Map::new(),
-        )
-        .expect("webhookSubscriptionCreate succeeds");
-    assert!(!sub.has_errors(), "{}", sub.body);
+    #[cfg(feature = "webhooks")]
+    {
+        let sub = api
+            .execute(
+                &OpContext::all_scopes(),
+                r#"mutation {
+                    webhookSubscriptionCreate(
+                        topic: PRODUCTS_CREATE,
+                        webhookSubscription: { uri: "http://127.0.0.1:9/hooks" }
+                    ) {
+                        webhookSubscription { id }
+                        userErrors { message }
+                    }
+                }"#,
+                Map::new(),
+            )
+            .expect("webhookSubscriptionCreate succeeds");
+        assert!(!sub.has_errors(), "{}", sub.body);
+    }
 
     let seen = Arc::new(Mutex::new(Vec::<AdminEvent>::new()));
     let seen_cb = Arc::clone(&seen);
@@ -165,6 +169,7 @@ fn load_fixture_preserves_gids_and_timestamps_updates_indexes_refreshes_sync_and
     assert_eq!(page.last_seq, before_last_seq);
     assert!(page.events.is_empty());
     assert!(seen.lock().unwrap().is_empty());
+    #[cfg(feature = "webhooks")]
     assert!(
         api.webhooks()
             .deliveries()
@@ -698,22 +703,25 @@ fn reset_restores_seed_and_initial_clock_and_clears_buffer_with_monotonic_seq() 
         .expect("advance_clock succeeds");
     assert_eq!(api.now(None).unwrap(), start + Duration::days(15));
 
-    let sub = api
-        .execute(
-            &OpContext::all_scopes().with_throttle(false),
-            r#"mutation {
-                webhookSubscriptionCreate(
-                    topic: PRODUCTS_CREATE,
-                    webhookSubscription: { uri: "http://127.0.0.1:9/hooks" }
-                ) {
-                    webhookSubscription { id }
-                    userErrors { message }
-                }
-            }"#,
-            Map::new(),
-        )
-        .expect("webhook subscription created");
-    assert!(!sub.has_errors(), "{}", sub.body);
+    #[cfg(feature = "webhooks")]
+    {
+        let sub = api
+            .execute(
+                &OpContext::all_scopes().with_throttle(false),
+                r#"mutation {
+                    webhookSubscriptionCreate(
+                        topic: PRODUCTS_CREATE,
+                        webhookSubscription: { uri: "http://127.0.0.1:9/hooks" }
+                    ) {
+                        webhookSubscription { id }
+                        userErrors { message }
+                    }
+                }"#,
+                Map::new(),
+            )
+            .expect("webhook subscription created");
+        assert!(!sub.has_errors(), "{}", sub.body);
+    }
 
     let created = api
         .execute(
@@ -776,6 +784,7 @@ fn reset_restores_seed_and_initial_clock_and_clears_buffer_with_monotonic_seq() 
     assert_eq!(view.count("Product"), seeded_products);
     assert!(!view.contains(&created_gid));
     assert!(view.outbox(None).is_empty());
+    #[cfg(feature = "webhooks")]
     assert!(api.webhooks().registry().list(&shop).is_empty());
     assert_eq!(
         api.throttle().status(&throttle_key).currently_available,
@@ -964,4 +973,45 @@ fn explicit_frozen_clock_updates_default_shop_and_keeps_secondary_shop_isolated(
     assert!(api.clock().is_frozen());
     assert_eq!(api.clock().now(), start);
     assert_eq!(api.now(None).unwrap(), start);
+}
+
+#[test]
+fn from_json_unchecked_seeds_admin_api_with_identical_ids_and_executes_mutations() {
+    let fixture = json!({
+        "shop": { "name": "Unchecked Embedder", "currency": "USD" },
+        "products": [
+            { "title": "Canvas Tote", "price": "24.00" }
+        ]
+    });
+    let (checked_store, checked_diags) = Store::from_json(fixture.clone());
+    let (unchecked_store, unchecked_diags) = Store::from_json_unchecked(fixture);
+    assert!(!checked_diags.has_errors(), "{checked_diags}");
+    assert!(!unchecked_diags.has_errors(), "{unchecked_diags}");
+
+    let checked_api = AdminApi::new(&checked_store, AdminOptions::default());
+    let unchecked_api = AdminApi::new(&unchecked_store, AdminOptions::default());
+
+    let checked_products = checked_api.view(None).unwrap().list("Product");
+    let unchecked_products = unchecked_api.view(None).unwrap().list("Product");
+    assert_eq!(unchecked_products.len(), 1);
+    assert_eq!(unchecked_products[0]["id"], checked_products[0]["id"]);
+
+    let res = unchecked_api
+        .execute(
+            &OpContext::all_scopes(),
+            r#"mutation($input: ProductCreateInput!) {
+                productCreate(product: $input) {
+                    product { id title handle }
+                    userErrors { message }
+                }
+            }"#,
+            json!({ "input": { "title": "Travel Mug" } })
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .expect("productCreate succeeds");
+    assert!(!res.has_errors(), "{}", res.body);
+    assert_eq!(res.events[0].topic, "products/create");
+    assert_eq!(unchecked_api.view(None).unwrap().count("Product"), 2);
 }

@@ -7,7 +7,10 @@
 //! - [`AdminClock`] provides one explicit clock per [`crate::api::AdminApi`] instance for
 //!   tokens, throttling, store sync, webhook timestamps, and shop state.
 
+use std::collections::hash_map::RandomState;
 use std::fmt;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -264,6 +267,96 @@ impl throttle::Clock for AdminClock {
     }
 }
 
+/// Instance-owned UUID (version 4) generator for `X-Shopify-Webhook-Id`, `X-Shopify-Event-Id`,
+/// and `X-Request-Id`.
+///
+/// With a seed ([`IdGen::seeded`]), produces a deterministic sequence of UUIDs independent of
+/// wall clock, process id, or other instances. Without a seed ([`IdGen::random`]), draws
+/// per-instance OS randomness from [`RandomState`] and advances a per-instance atomic counter
+/// with zero process-global mutable state.
+#[derive(Debug)]
+pub struct IdGen {
+    seed_high: u64,
+    seed_low: u64,
+    counter: AtomicU64,
+}
+
+impl Default for IdGen {
+    fn default() -> IdGen {
+        IdGen::random()
+    }
+}
+
+impl IdGen {
+    /// Creates an [`IdGen`] seeded from OS randomness (unique per instance, zero global state).
+    pub fn random() -> IdGen {
+        let random = RandomState::new();
+        let mut first = random.build_hasher();
+        first.write_u64(0x243f_6a88_85a3_08d3);
+        let seed_high = first.finish();
+        let mut second = random.build_hasher();
+        second.write_u64(seed_high);
+        second.write_u64(0x1319_8a2e_0370_7344);
+        let seed_low = second.finish();
+        IdGen {
+            seed_high,
+            seed_low,
+            counter: AtomicU64::new(0),
+        }
+    }
+
+    /// Creates a deterministic [`IdGen`] from `seed`. Two generators with the same seed produce
+    /// the exact same UUID sequence without interfering with each other.
+    pub fn seeded(seed: u64) -> IdGen {
+        let seed_high = splitmix64(seed);
+        let seed_low = splitmix64(seed_high ^ 0x9e37_79b9_7f4a_7c15);
+        IdGen {
+            seed_high,
+            seed_low,
+            counter: AtomicU64::new(0),
+        }
+    }
+
+    /// Creates a deterministic [`IdGen`] when `seed` is `Some`, or a random per-instance one when
+    /// `None`.
+    pub fn from_seed(seed: Option<u64>) -> IdGen {
+        seed.map_or_else(IdGen::random, IdGen::seeded)
+    }
+
+    /// Returns the next UUID (version 4) string from this generator.
+    pub fn next_id(&self) -> String {
+        let count = self.counter.fetch_add(1, Ordering::Relaxed);
+        let high = splitmix64(self.seed_high ^ count.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let low = splitmix64(self.seed_low ^ high ^ count.rotate_left(32));
+        format_uuid_v4(high, low)
+    }
+}
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn format_uuid_v4(high: u64, low: u64) -> String {
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&high.to_be_bytes());
+    bytes[8..].copy_from_slice(&low.to_be_bytes());
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;
@@ -307,5 +400,34 @@ mod tests {
             shared.registry().mutations(),
             "fresh and shared runtimes register the same standard mutations"
         );
+    }
+
+    #[test]
+    fn ids_look_like_uuids_and_do_not_repeat() {
+        let ids = IdGen::random();
+        let first = ids.next_id();
+        let second = ids.next_id();
+        assert_ne!(first, second);
+        assert_eq!(first.len(), 36);
+        assert_eq!(first.matches('-').count(), 4);
+        assert_eq!(&first[14..15], "4");
+        assert!(matches!(&first[19..20], "8" | "9" | "a" | "b"));
+    }
+
+    #[test]
+    fn seeded_id_gen_is_deterministic_and_isolated() {
+        let a = IdGen::seeded(42);
+        let b = IdGen::seeded(42);
+        let c = IdGen::seeded(99);
+        let seq_a: Vec<String> = (0..5).map(|_| a.next_id()).collect();
+        let seq_b: Vec<String> = (0..5).map(|_| b.next_id()).collect();
+        let seq_c: Vec<String> = (0..5).map(|_| c.next_id()).collect();
+        assert_eq!(seq_a, seq_b);
+        assert_ne!(seq_a, seq_c);
+        for id in &seq_a {
+            assert_eq!(id.len(), 36);
+            assert_eq!(&id[14..15], "4");
+            assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"));
+        }
     }
 }

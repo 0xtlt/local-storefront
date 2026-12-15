@@ -764,6 +764,7 @@ mod tests {
             for access in accesses {
                 named.extend(access.alternatives.iter().flatten().cloned());
             }
+            #[cfg(feature = "webhooks")]
             for topic in crate::webhooks::topics::for_version(version).all() {
                 named.extend(topic.scopes.iter().map(|scope| scope.to_string()));
             }

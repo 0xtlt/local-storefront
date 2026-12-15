@@ -13,7 +13,6 @@
 //! - Dates are ISO 8601 strings (`2024-05-01` or `2024-05-01T10:00:00Z`).
 
 use indexmap::IndexMap;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
@@ -28,7 +27,8 @@ pub enum Money {
     Decimal(String),
 }
 
-impl JsonSchema for Money {
+#[cfg(feature = "validation")]
+impl schemars::JsonSchema for Money {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "Money".into()
     }
@@ -79,7 +79,8 @@ impl Money {
 /// The source is a path inside the `files/` directory of the data directory
 /// (`"shirt.jpg"` → `files/shirt.jpg`). When no such file exists a placeholder of the declared
 /// size is generated, so fixtures work without shipping real images.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum ImageInput {
     Src(String),
@@ -87,7 +88,8 @@ pub enum ImageInput {
 }
 
 /// An image with its metadata.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ImageDetail {
     /// Path of the image inside `files/`, e.g. `"products/shirt-front.jpg"`.
@@ -109,7 +111,8 @@ pub struct ImageDetail {
 }
 
 /// The point of an image that should stay visible when it is cropped.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FocalPoint {
     /// Horizontal position, 0 (left) to 100 (right).
@@ -131,7 +134,8 @@ impl ImageInput {
 }
 
 /// A piece of product media. Images can be written as a plain string.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum MediaInput {
     Image(ImageInput),
@@ -139,7 +143,8 @@ pub enum MediaInput {
 }
 
 /// A video, an external (YouTube/Vimeo) video or a 3D model.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MediaDetail {
     pub media_type: MediaType,
@@ -169,7 +174,8 @@ pub struct MediaDetail {
 }
 
 /// The kind of a piece of media that is not an image.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum MediaType {
     Video,
@@ -178,7 +184,8 @@ pub enum MediaType {
 }
 
 /// Where an external video is hosted.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum VideoHost {
     Youtube,
@@ -186,7 +193,8 @@ pub enum VideoHost {
 }
 
 /// One file of a video or 3D model.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MediaSource {
     /// Path inside `files/` or an absolute URL.
@@ -206,7 +214,8 @@ pub struct MediaSource {
 /// A metafield value. Write the value directly and its type is inferred (string →
 /// `single_line_text_field`, integer → `number_integer`, decimal → `number_decimal`, boolean →
 /// `boolean`, anything else → `json`), or spell out `{"type": ..., "value": ...}`.
-#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum MetafieldInput {
     Typed(TypedMetafield),
@@ -236,7 +245,8 @@ impl<'de> Deserialize<'de> for MetafieldInput {
 }
 
 /// A metafield with an explicit type.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TypedMetafield {
     /// A Shopify metafield type, e.g. `single_line_text_field`, `multi_line_text_field`,
@@ -261,7 +271,8 @@ pub struct TypedMetafield {
 pub type Metafields = IndexMap<String, IndexMap<String, MetafieldInput>>;
 
 /// A product option. Write just the name (`"Size"`); the values are collected from the variants.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum OptionInput {
     Name(String),
@@ -269,7 +280,8 @@ pub enum OptionInput {
 }
 
 /// A product option with its values in a chosen order.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OptionDetail {
     pub name: String,
@@ -281,7 +293,8 @@ pub struct OptionDetail {
 }
 
 /// A value of a product option: its name, or its name with a swatch.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum OptionValueInput {
     Name(String),
@@ -289,7 +302,8 @@ pub enum OptionValueInput {
 }
 
 /// A value of a product option with its swatch (`product_option_value.swatch`).
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OptionValueDetail {
     pub name: String,
@@ -310,7 +324,8 @@ impl OptionValueInput {
 
 /// How an option value is shown instead of its name: a CSS color (`"#f4f1ea"`), or an object
 /// with a color, an image, or both.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum SwatchInput {
     Color(String),
@@ -318,7 +333,8 @@ pub enum SwatchInput {
 }
 
 /// A swatch with a color, an image, or both (`swatch.color`, `swatch.image`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SwatchDetail {
     /// A CSS color: `"#f4f1ea"`, `"rgb(244, 241, 234)"`, ...
@@ -339,7 +355,8 @@ impl OptionInput {
 }
 
 /// The quantities a variant can be bought in (`variant.quantity_rule`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct QuantityRule {
     /// Minimum quantity. Defaults to 1.
@@ -354,7 +371,8 @@ pub struct QuantityRule {
 }
 
 /// A volume price: the unit price from a given quantity.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct QuantityPriceBreak {
     pub minimum_quantity: u32,
@@ -362,7 +380,8 @@ pub struct QuantityPriceBreak {
 }
 
 /// What a unit price refers to, e.g. 250 g priced per 100 g.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct UnitPriceMeasurement {
     /// `weight`, `volume`, `length` or `area`.
@@ -378,7 +397,8 @@ pub struct UnitPriceMeasurement {
 }
 
 /// What happens when a tracked variant is out of stock.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum InventoryPolicy {
     /// Stop selling when the stock reaches zero.
@@ -389,7 +409,8 @@ pub enum InventoryPolicy {
 }
 
 /// A product variant.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct VariantInput {
     /// Generated from the product handle and the variant's position when omitted.
@@ -466,7 +487,8 @@ pub struct VariantInput {
 }
 
 /// A component of a fixed bundle: a variant, and how many of it one bundle takes.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct VariantComponentInput {
     /// A variant, by id or SKU, or a product handle (its first variant).
@@ -477,7 +499,8 @@ pub struct VariantComponentInput {
 }
 
 /// Where a product is in its life, as the Shopify admin shows it.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ProductStatus {
     /// For sale.
@@ -504,7 +527,8 @@ impl ProductStatus {
 ///
 /// The smallest valid product is `{"title": "Blue shirt", "price": 1999}`: it gets a single
 /// default variant, like a product without options in the Shopify admin.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProductInput {
     /// Lets editors validate and autocomplete the file, e.g. `"../schema/product.schema.json"`.
@@ -593,7 +617,8 @@ pub struct ProductInput {
 }
 
 /// How a price adjustment of a selling plan changes the price.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AdjustmentType {
     /// `value` percent off the price of the variant.
@@ -605,7 +630,8 @@ pub enum AdjustmentType {
 }
 
 /// A price adjustment of a selling plan (`selling_plan.price_adjustments`).
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PriceAdjustmentInput {
     pub value_type: AdjustmentType,
@@ -618,7 +644,8 @@ pub struct PriceAdjustmentInput {
 }
 
 /// How the amount due at checkout is expressed.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum CheckoutChargeType {
     /// `value` percent of the price.
@@ -628,7 +655,8 @@ pub enum CheckoutChargeType {
 }
 
 /// What is paid at checkout, for plans that take a deposit (`selling_plan.checkout_charge`).
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CheckoutChargeInput {
     pub value_type: CheckoutChargeType,
@@ -637,7 +665,8 @@ pub struct CheckoutChargeInput {
 }
 
 /// A selling plan: one way of buying a product, such as "Deliver every month, 10% off".
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SellingPlanInput {
     /// Generated from the names of the group and of the plan when omitted.
@@ -665,7 +694,8 @@ pub struct SellingPlanInput {
 /// A group of selling plans (`product.selling_plan_groups`): what a subscription app creates
 /// for "Subscribe and save". Products are sold with a group when the group lists them in
 /// `products`, or when they name the group in their own `selling_plan_groups`.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SellingPlanGroupInput {
     /// The name shown to customers, e.g. `"Subscribe and save"`. Products refer to the group
@@ -687,7 +717,8 @@ pub struct SellingPlanGroupInput {
 
 /// A place the store stocks products at, where customers can pick up their orders
 /// (`variant.store_availabilities`, `store_availability.location`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LocationInput {
     #[serde(default)]
@@ -714,7 +745,8 @@ pub struct LocationInput {
 }
 
 /// How a collection orders its products by default.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 pub enum SortOrder {
     #[default]
     #[serde(rename = "manual")]
@@ -765,7 +797,8 @@ impl SortOrder {
 }
 
 /// A rule of an automated collection: products matching it are included.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CollectionRule {
     /// What to look at: `tag`, `type`, `vendor`, `title`, `price` (cents) or
@@ -779,7 +812,8 @@ pub struct CollectionRule {
 }
 
 /// The product property an automated collection rule looks at.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum RuleColumn {
     Tag,
@@ -791,7 +825,8 @@ pub enum RuleColumn {
 }
 
 /// How an automated collection rule compares the property to its condition.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum RuleRelation {
     #[default]
@@ -809,7 +844,8 @@ pub enum RuleRelation {
 ///
 /// A collection named `all` containing every product always exists; define it yourself only
 /// to change its title or order.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CollectionInput {
     /// Lets editors validate and autocomplete the file, e.g. `"../schema/collection.schema.json"`.
@@ -850,7 +886,8 @@ pub struct CollectionInput {
 }
 
 /// A page (`/pages/<handle>`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PageInput {
     /// Lets editors validate and autocomplete the file, e.g. `"../schema/page.schema.json"`.
@@ -878,7 +915,8 @@ pub struct PageInput {
 }
 
 /// A comment on an article.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CommentInput {
     #[serde(default)]
@@ -893,7 +931,8 @@ pub struct CommentInput {
 }
 
 /// A blog post.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ArticleInput {
     #[serde(default)]
@@ -928,7 +967,8 @@ pub struct ArticleInput {
 }
 
 /// A blog (`/blogs/<handle>`) and its articles.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BlogInput {
     /// Lets editors validate and autocomplete the file, e.g. `"../schema/blog.schema.json"`.
@@ -959,7 +999,8 @@ pub struct BlogInput {
 /// Point it at a resource with exactly one of `url`, `collection`, `product`, `page`, `blog`,
 /// `article` or `policy`; the URL and the link type follow from it. A link with none of them
 /// points to `#`.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LinkInput {
     pub title: String,
@@ -990,7 +1031,8 @@ pub struct LinkInput {
 }
 
 /// A navigation menu (`linklists.<handle>`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MenuInput {
     /// Lets editors validate and autocomplete the file, e.g. `"../schema/menu.schema.json"`.
@@ -1004,7 +1046,8 @@ pub struct MenuInput {
 }
 
 /// A postal address. Every field is optional.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AddressInput {
     #[serde(default)]
@@ -1040,7 +1083,8 @@ pub struct AddressInput {
 }
 
 /// A line of an order.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OrderLineInput {
     /// A variant, by id or SKU, or a product handle (its first variant is used).
@@ -1055,7 +1099,8 @@ fn one() -> u32 {
 }
 
 /// An order of a customer, shown on account pages.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OrderInput {
     #[serde(default)]
@@ -1091,7 +1136,8 @@ pub struct OrderInput {
 }
 
 /// A return of an order.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OrderReturnInput {
     /// `requested`, `open` or `closed`. Defaults to `open`.
@@ -1106,7 +1152,8 @@ pub struct OrderReturnInput {
 /// A customer. Sessions log in as a customer by email (see `session.customer`), and the checkout
 /// of an app lists the customers as login profiles: "Log in" logs the checkout in as one of them,
 /// with their addresses (the first is the default) and, for a B2B customer, their locations.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CustomerInput {
     /// Lets editors validate and autocomplete the file, e.g. `"../schema/customer.schema.json"`.
@@ -1152,7 +1199,8 @@ pub struct CustomerInput {
 
 /// A customer as a contact of their company (B2B): `purchasingCompany.contact` of a checkout
 /// Function.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompanyContactInput {
     /// The job title of the contact, e.g. `"Purchasing manager"`.
@@ -1170,7 +1218,8 @@ pub struct CompanyContactInput {
 }
 
 /// A place a company buys for (`customer.current_location`): a branch, a shop, a warehouse.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompanyLocationInput {
     #[serde(default)]
@@ -1207,7 +1256,8 @@ pub struct CompanyLocationInput {
 
 /// A company that buys from the store (B2B). A customer whose `company` names it is a B2B
 /// customer: `customer.b2b?` is true, and `customer.current_company` is this company.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompanyInput {
     #[serde(default)]
@@ -1231,7 +1281,8 @@ pub struct CompanyInput {
 }
 
 /// A store policy (`shop.refund_policy`, `/policies/refund-policy`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PolicyInput {
     /// Defaults to the standard title of the policy.
@@ -1242,7 +1293,8 @@ pub struct PolicyInput {
 }
 
 /// The store policies. Each one that is set gets a page under `/policies/`.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PoliciesInput {
     #[serde(default)]
@@ -1258,7 +1310,8 @@ pub struct PoliciesInput {
 }
 
 /// The brand assets of the store (`shop.brand`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BrandInput {
     #[serde(default)]
@@ -1279,7 +1332,8 @@ pub struct BrandInput {
 }
 
 /// General store information (the `shop` object). Every field has a sensible default.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ShopInput {
     #[serde(default)]
@@ -1350,7 +1404,8 @@ impl ShopInput {
 }
 
 /// A country the store sells to.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CountryInput {
     /// ISO 3166-1 alpha-2 code, e.g. `"FR"`.
@@ -1378,7 +1433,8 @@ pub struct CountryInput {
 }
 
 /// A language the store is published in.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LanguageInput {
     /// Locale code, e.g. `"en"`, `"fr"`, `"pt-BR"`.
@@ -1396,7 +1452,8 @@ pub struct LanguageInput {
 /// The first language is the primary one and is served at `/`; the others are served under
 /// `/<iso_code>/`. Defaults to one country, the shop's (`shop.address.country_code`, else `US`),
 /// and the theme's default language.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LocalizationInput {
     #[serde(default)]
@@ -1412,7 +1469,8 @@ pub struct LocalizationInput {
 /// A market: the countries the store sells to as one, as the theme sees it in
 /// `localization.market` and `country.market`, and checkout Functions in `localization.market`
 /// and `MailingAddress.market`.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MarketInput {
     /// What the theme and the Functions call the market (its `handle`): `"europe"`.
@@ -1450,7 +1508,8 @@ pub struct MarketInput {
 }
 
 /// A fixed price of a market: a price, or a price and a compare-at price.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum FixedPriceInput {
     Price(Money),
@@ -1458,7 +1517,8 @@ pub enum FixedPriceInput {
 }
 
 /// A fixed price with its compare-at price.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FixedPriceObject {
     pub price: Money,
@@ -1468,7 +1528,8 @@ pub struct FixedPriceObject {
 }
 
 /// A file in `files/` that needs metadata. Files without an entry work too.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FileInput {
     #[serde(default)]
@@ -1483,7 +1544,8 @@ pub struct FileInput {
 }
 
 /// A metaobject entry (`metaobjects.<type>.<handle>`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetaobjectInput {
     pub handle: String,
@@ -1506,7 +1568,8 @@ pub struct MetaobjectInput {
 }
 
 /// The Shopify resource type a metafield definition belongs to (`MetafieldOwnerType`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum MetafieldOwnerType {
     ApiPermission,
@@ -1574,7 +1637,8 @@ impl MetafieldOwnerType {
 
 /// Admin API access level for a metafield or metaobject definition (`MetafieldAdminAccess` /
 /// `MetaobjectAdminAccess`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DefinitionAdminAccess {
     MerchantRead,
@@ -1598,7 +1662,8 @@ impl DefinitionAdminAccess {
 
 /// Storefront API access level for a metafield or metaobject definition
 /// (`MetafieldStorefrontAccess` / `MetaobjectStorefrontAccess`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DefinitionStorefrontAccess {
     None,
@@ -1616,7 +1681,8 @@ impl DefinitionStorefrontAccess {
 
 /// Customer Account API access level for a metafield definition
 /// (`MetafieldCustomerAccountAccess`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum MetafieldCustomerAccountAccess {
     None,
@@ -1636,7 +1702,8 @@ impl MetafieldCustomerAccountAccess {
 
 /// Customer Account API access level for a metaobject definition
 /// (`MetaobjectCustomerAccountAccess`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum MetaobjectCustomerAccountAccess {
     None,
@@ -1653,7 +1720,8 @@ impl MetaobjectCustomerAccountAccess {
 }
 
 /// Access controls of a metafield definition (`MetafieldAccess`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetafieldAccessInput {
     /// Admin API access. Only allowed on app-owned namespaces (`$app` or `$app:<name>`).
@@ -1668,7 +1736,8 @@ pub struct MetafieldAccessInput {
 }
 
 /// Access controls of a metaobject definition (`MetaobjectAccess`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetaobjectAccessInput {
     /// Admin API access. Only allowed on app-owned types (`$app:<type>`).
@@ -1683,7 +1752,8 @@ pub struct MetaobjectAccessInput {
 }
 
 /// Enables or disables a capability: a boolean (`true` / `false`) or `{"enabled": true}`.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum CapabilityFlag {
     Bool(bool),
@@ -1700,14 +1770,16 @@ impl CapabilityFlag {
 }
 
 /// A capability toggle written as an object, matching Shopify's GraphQL input shape.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CapabilityEnabled {
     pub enabled: bool,
 }
 
 /// Capabilities of a metafield definition (`MetafieldCapabilities`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetafieldCapabilitiesInput {
     /// Allows filtering by this metafield in the Shopify admin (`adminFilterable`).
@@ -1737,7 +1809,8 @@ pub struct MetafieldCapabilitiesInput {
 /// names (e.g. `"look"`, `"$app:author"`, or `["look", "designer"]`) instead of shop-specific
 /// GIDs; lsf validates them against the store's metaobject definitions and resolves them to the
 /// local shop's definition GIDs in the Admin API.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetafieldValidationInput {
     /// Validation rule name: `min`, `max`, `regex`, `choices`, `max_precision`, `scale_min`,
@@ -1752,7 +1825,8 @@ pub struct MetafieldValidationInput {
 
 /// A metafield definition (`MetafieldDefinition`), declared in `metafield_definitions` of a data
 /// file or one per file (or an array) in `metafield_definitions/`.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetafieldDefinitionInput {
     /// Lets editors validate and autocomplete the file, e.g.
@@ -1804,7 +1878,8 @@ pub struct MetafieldDefinitionInput {
 }
 
 /// Capabilities of a metaobject field definition (`MetaobjectFieldDefinitionCapabilities`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetaobjectFieldCapabilitiesInput {
     /// Allows filtering metaobject entries by this field in the admin (`adminFilterable`).
@@ -1813,7 +1888,8 @@ pub struct MetaobjectFieldCapabilitiesInput {
 }
 
 /// A field definition of a metaobject type (`MetaobjectFieldDefinition`).
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetaobjectFieldDefinitionInput {
     /// Field key (1–64 characters of letters, digits, `-`, `_`).
@@ -1842,7 +1918,8 @@ pub struct MetaobjectFieldDefinitionInput {
 }
 
 /// Online Store capability data (`capabilities.onlineStore.data`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OnlineStoreCapabilityDataInput {
     /// URL handle for the type's web pages (`/pages/<url_handle>/<handle>`).
@@ -1855,7 +1932,8 @@ pub struct OnlineStoreCapabilityDataInput {
 
 /// Online Store capability on a metaobject definition: a boolean, or an object with `url_handle`
 /// and optional `enabled` / `create_redirects` / `data`.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum OnlineStoreCapabilityInput {
     Bool(bool),
@@ -1863,7 +1941,8 @@ pub enum OnlineStoreCapabilityInput {
 }
 
 /// Detailed Online Store capability configuration for a metaobject definition.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OnlineStoreCapabilityDetail {
     /// Whether Online Store web pages are enabled. Defaults to `true` when this object is given.
@@ -1882,7 +1961,8 @@ pub struct OnlineStoreCapabilityDetail {
 }
 
 /// Renderable capability data (`capabilities.renderable.data`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RenderableCapabilityDataInput {
     /// Key of the field holding the SEO meta title (`metaTitleKey`).
@@ -1894,7 +1974,8 @@ pub struct RenderableCapabilityDataInput {
 }
 
 /// Renderable capability on a metaobject definition: a boolean, or an object with SEO key fields.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum RenderableCapabilityInput {
     Bool(bool),
@@ -1902,7 +1983,8 @@ pub enum RenderableCapabilityInput {
 }
 
 /// Detailed Renderable capability configuration for a metaobject definition.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RenderableCapabilityDetail {
     /// Whether the renderable capability is enabled. Defaults to `true` when this object is given.
@@ -1921,7 +2003,8 @@ pub struct RenderableCapabilityDetail {
 }
 
 /// Capabilities of a metaobject definition (`MetaobjectCapabilities`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetaobjectCapabilitiesInput {
     /// Enables draft/active publish status on entries (`publishable`).
@@ -1940,7 +2023,8 @@ pub struct MetaobjectCapabilitiesInput {
 
 /// The definition of a metaobject type (`metaobject_definitions.<type>`, or one per file in
 /// `metaobject_definitions/`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetaobjectDefinitionInput {
     /// Lets editors validate and autocomplete the file, e.g.
@@ -1984,7 +2068,8 @@ pub struct MetaobjectDefinitionInput {
 
 /// A reference to a variant: its numeric id, its SKU, or a product handle (meaning that
 /// product's first variant).
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum VariantRef {
     Id(u64),
@@ -1992,7 +2077,8 @@ pub enum VariantRef {
 }
 
 /// A line of the cart a session starts with.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CartLineInput {
     /// A variant, by id or SKU, or a product handle (its first variant is used).
@@ -2010,7 +2096,8 @@ pub struct CartLineInput {
 }
 
 /// A reference to a selling plan: its numeric id, or its name.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum SellingPlanRef {
     Id(u64),
@@ -2018,7 +2105,8 @@ pub enum SellingPlanRef {
 }
 
 /// The cart a session starts with.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CartInput {
     #[serde(default)]
@@ -2032,7 +2120,8 @@ pub struct CartInput {
 
 /// The state a browser session starts with. Tests can replace it per session through the
 /// control API (`PUT /__lsf/session`).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionInput {
     /// Lets editors validate and autocomplete the file, e.g. `"../schema/session.schema.json"`.
@@ -2059,7 +2148,8 @@ pub struct SessionInput {
 }
 
 /// Who a gift card was sent to.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GiftCardRecipientInput {
     #[serde(default)]
@@ -2071,7 +2161,8 @@ pub struct GiftCardRecipientInput {
 }
 
 /// A URL redirect: a visit to `path` that finds nothing is sent to `target` with a `301`.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RedirectInput {
     /// The old path, `/old-tee.html`, matched whatever its case. A `/` is added in front of a
@@ -2083,7 +2174,8 @@ pub struct RedirectInput {
 
 /// An issued gift card, shown by `templates/gift_card.liquid` at the URL the `routes` command lists
 /// (`/gift_cards/<shop id>/<token>`).
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GiftCardInput {
     /// The code customers redeem at checkout, e.g. `"WCGX7X97G74JGDGC"`.
@@ -2125,7 +2217,8 @@ pub struct GiftCardInput {
 }
 
 /// What kind of delivery a shipping rate is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum CheckoutDeliveryKind {
     /// Delivered to the address.
@@ -2138,7 +2231,8 @@ pub enum CheckoutDeliveryKind {
 }
 
 /// A delivery option the local checkout offers to every address.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CheckoutShippingRateInput {
     /// What Functions and the page call the option: `"standard"`.
@@ -2156,7 +2250,8 @@ pub struct CheckoutShippingRateInput {
 }
 
 /// A payment method the local checkout offers.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CheckoutPaymentMethodInput {
     /// What payment customization Functions and the page call the method: `"card"`.
@@ -2171,7 +2266,8 @@ pub struct CheckoutPaymentMethodInput {
 }
 
 /// Where a payment method is offered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CheckoutPaymentPlacement {
     /// The list of payment methods of the checkout.
@@ -2181,7 +2277,8 @@ pub enum CheckoutPaymentPlacement {
 }
 
 /// What a discount may reduce.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CheckoutDiscountClass {
     Product,
@@ -2190,7 +2287,8 @@ pub enum CheckoutDiscountClass {
 }
 
 /// A discount backed by a discount Function of the app.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CheckoutDiscountInput {
     /// The number of the discount's id, which its Function reads
@@ -2214,14 +2312,15 @@ pub struct CheckoutDiscountInput {
     /// {"percentage": 10}}}` for `metafield(namespace: "$app", key: "function-configuration")`.
     /// Shopify's list of `{namespace, key, type, value}` is taken too.
     #[serde(default, deserialize_with = "owner_metafields")]
-    #[schemars(with = "OwnerMetafields")]
+    #[cfg_attr(feature = "validation", schemars(with = "OwnerMetafields"))]
     pub metafields: IndexMap<String, MetafieldInput>,
 }
 
 /// The metafields of a discount or of the owner of a Function: by `"namespace.key"`, or as
 /// Shopify's Admin API takes them (`metafieldsSet`, `discountAutomaticAppCreate`), a list of
 /// `{namespace, key, type, value}`.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 #[allow(dead_code)]
 enum OwnerMetafields {
@@ -2232,7 +2331,8 @@ enum OwnerMetafields {
 }
 
 /// A metafield as Shopify's Admin API takes it.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct OwnerMetafield {
     /// `$app`, `$app:<name>`, or another namespace.
@@ -2277,7 +2377,8 @@ where
 
 /// A Function that is not a discount (cart transform, delivery or payment customization,
 /// validation): its owner in the shop, and its settings.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CheckoutFunctionInput {
     /// Whether the shop has an owner of the Function (the payment or delivery customization,
@@ -2299,12 +2400,13 @@ pub struct CheckoutFunctionInput {
     /// `metafield(namespace: "$app", key: "function-configuration")`. Shopify's list of
     /// `{namespace, key, type, value}` is taken too.
     #[serde(default, deserialize_with = "owner_metafields")]
-    #[schemars(with = "OwnerMetafields")]
+    #[cfg_attr(feature = "validation", schemars(with = "OwnerMetafields"))]
     pub metafields: IndexMap<String, MetafieldInput>,
 }
 
 /// A checkout or customer account UI extension of the app, as the merchant set it up.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CheckoutExtensionInput {
     /// The values of the fields of its `[extensions.settings]`, by `key`, as the merchant fills
@@ -2315,7 +2417,8 @@ pub struct CheckoutExtensionInput {
 }
 
 /// How the local checkout (`lsf app dev --app`) is set up. Every field has a default.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CheckoutInput {
     /// The delivery options offered to every address. Defaults to one, "Standard" at 5.00.
@@ -2341,7 +2444,8 @@ pub struct CheckoutInput {
 }
 
 /// A postal address the buyer already entered.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ScenarioAddressInput {
     #[serde(default)]
@@ -2368,7 +2472,8 @@ pub struct ScenarioAddressInput {
 }
 
 /// What the buyer already typed and chose when a scenario opens.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ScenarioEnteredInput {
     /// The contact email. A logged-in customer has theirs already.
@@ -2393,7 +2498,8 @@ pub struct ScenarioEnteredInput {
 }
 
 /// The look of the checkout page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ScenarioLook {
     /// Shopify's one-page checkout.
@@ -2404,7 +2510,8 @@ pub enum ScenarioLook {
 
 /// A named setup of the local checkout: a file of `checkouts/`. It sets what a checkout
 /// depends on on top of the store data, and what it does not set stays as the store data says.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CheckoutScenarioInput {
     /// Lets editors validate and autocomplete the file, e.g.
@@ -2463,7 +2570,8 @@ pub struct CheckoutScenarioInput {
 ///   "totals": { "total": "120.00" }
 /// }
 /// ```
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ScenarioExpectInput {
     /// The step of the buyer journey the Functions run for: `completion` (the default), the
@@ -2503,7 +2611,8 @@ pub struct ScenarioExpectInput {
 }
 
 /// The step of the buyer journey the Functions run for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ScenarioStep {
     /// The buyer places the order (`CHECKOUT_COMPLETION`).
@@ -2515,9 +2624,10 @@ pub enum ScenarioStep {
 
 /// What a list of the checkout must hold. Each entry is a string, which matches an entry of the
 /// list by its name (see the list), or an object of the fields the entry must have.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-#[schemars(rename = "{T}s")]
+#[cfg_attr(feature = "validation", schemars(rename = "{T}s"))]
 pub struct ExpectList<T> {
     /// Each of these matches an entry of the list, in any order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2532,9 +2642,10 @@ pub struct ExpectList<T> {
 }
 
 /// An entry of a list of `expect`: its name, or the fields it must have.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
-#[schemars(inline)]
+#[cfg_attr(feature = "validation", schemars(inline))]
 pub enum Expected<T> {
     /// What the entry is named by (see the list).
     Name(String),
@@ -2543,7 +2654,8 @@ pub enum Expected<T> {
 }
 
 /// A payment method of `expect`: the fields it must have.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExpectedPaymentMethod {
     /// Its handle (`checkout.payment_methods`).
@@ -2555,7 +2667,8 @@ pub struct ExpectedPaymentMethod {
 }
 
 /// A delivery option of `expect`: the fields it must have.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExpectedDeliveryOption {
     /// Its handle (`checkout.shipping_rates`).
@@ -2570,7 +2683,8 @@ pub struct ExpectedDeliveryOption {
 }
 
 /// A discount of `expect`: the fields it must have.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExpectedDiscount {
     /// Its title: the message the Function gave, or the title of the discount.
@@ -2588,7 +2702,8 @@ pub struct ExpectedDiscount {
 }
 
 /// A line of `expect`: the fields it must have.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExpectedLine {
     /// The SKU of its variant.
@@ -2616,7 +2731,8 @@ pub struct ExpectedLine {
 }
 
 /// An error of `expect`: the fields it must have.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExpectedError {
     /// The message, exactly.
@@ -2628,7 +2744,8 @@ pub struct ExpectedError {
 }
 
 /// The amounts of the checkout `expect` checks, each exactly. Those left out are not checked.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExpectedTotals {
     /// The lines before discounts.
@@ -2658,7 +2775,8 @@ pub struct ExpectedTotals {
 /// A data file: any combination of the sections below. Every `*.json` file at the root of the
 /// data directory is one of these, and they are merged, so you can split the data as you like
 /// (`shop.json`, `catalog.json`, ...).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct StoreInput {
     /// Lets editors validate and autocomplete the file, e.g. `"./schema/store.schema.json"`.
@@ -2746,7 +2864,8 @@ pub struct StoreInput {
 
 /// The app of `--app` as the store has it installed, for its theme app extensions: its
 /// app-data metafields and the app embed blocks turned on.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AppInstallationInput {
     /// The app-data metafields of the installation, by namespace then key:
@@ -2764,7 +2883,8 @@ pub struct AppInstallationInput {
 }
 
 /// An app embed block turned on (`true`) or off (`false`), or turned on with its settings.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum AppEmbedInput {
     Enabled(bool),
@@ -2772,7 +2892,8 @@ pub enum AppEmbedInput {
 }
 
 /// An app embed block turned on with settings of its own.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "validation", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AppEmbedSettings {
     /// The values of the settings of the block's schema, by setting id. The others have their

@@ -58,6 +58,7 @@ fn titles(page: &Value) -> Vec<String> {
         .collect()
 }
 
+#[cfg(feature = "rc-version")]
 #[test]
 fn the_registry_names_only_what_a_version_has() {
     assert_eq!(Registry::standard().check_versions(), Vec::<String>::new());

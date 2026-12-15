@@ -30,6 +30,7 @@ use crate::graphql::{self, FieldContext, FieldError, Output, Request};
 use crate::runtime::AdminRuntime;
 use crate::state::{Record, Savepoint, ShopState};
 use crate::version::ApiVersion;
+#[cfg(feature = "webhooks")]
 use crate::webhooks::Webhooks;
 
 /// The `extensions.code` of a mutation lsf does not simulate.
@@ -43,6 +44,7 @@ pub struct Mutation<'m> {
     registry: &'m Registry,
     runtime: Option<&'m AdminRuntime>,
     grant: Option<&'m Grant>,
+    #[cfg(feature = "webhooks")]
     webhooks: Option<&'m Webhooks>,
     version: ApiVersion,
     origin: &'m str,
@@ -81,6 +83,7 @@ impl Mutation<'_> {
 
     /// The webhooks of the app: `webhookSubscriptionCreate` and the others change their
     /// registry. `None` when the server has none (a resolver run alone, in a test).
+    #[cfg(feature = "webhooks")]
     pub fn webhooks(&self) -> Option<&Webhooks> {
         self.webhooks
     }
@@ -127,22 +130,26 @@ impl Mutation<'_> {
     /// here (within this mutation's savepoint, as [`Mutation::state_mut`] opens it), and its
     /// events are the request's.
     pub fn resolver(&mut self) -> ShopResolver<'_> {
-        let (registry, runtime, grant, webhooks, version, origin, fetched, billing) = (
+        let (registry, runtime, grant, version, origin, fetched, billing) = (
             self.registry,
             self.runtime,
             self.grant,
-            self.webhooks,
             self.version,
             self.origin,
             self.fetched,
             self.billing,
         );
+        #[cfg(feature = "webhooks")]
+        let webhooks = self.webhooks;
         let mut resolver = ShopResolver::new(self.state_mut(), registry)
             .with_origin(origin)
             .with_billing(billing);
         resolver.runtime = runtime;
         resolver.grant = grant;
-        resolver.webhooks = webhooks;
+        #[cfg(feature = "webhooks")]
+        {
+            resolver.webhooks = webhooks;
+        }
         resolver.version = version;
         resolver.fetched = fetched;
         resolver
@@ -351,6 +358,7 @@ pub(super) fn run(
         registry,
         runtime: resolver.runtime,
         grant: resolver.grant,
+        #[cfg(feature = "webhooks")]
         webhooks: resolver.webhooks,
         version: resolver.version,
         origin: resolver.origin,
@@ -613,6 +621,7 @@ mod tests {
 
     /// A `productCreate` that runs `appDowngradeAccessScopes`, a mutation of 2027-01 only,
     /// within itself, and keeps its answer.
+    #[cfg(feature = "rc-version")]
     fn runs_a_mutation_of_2027_01(
         m: &mut Mutation<'_>,
         _ctx: &FieldContext<'_>,
@@ -625,6 +634,7 @@ mod tests {
         Ok(payload(json!({"product": null}), &[]))
     }
 
+    #[cfg(feature = "rc-version")]
     #[test]
     fn a_mutation_run_within_another_runs_on_the_version_of_the_request() {
         let mut registry = Registry::new();
