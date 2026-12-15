@@ -348,6 +348,12 @@ impl ChainCounter {
             });
         }
     }
+
+    fn clear(&mut self) {
+        self.counts.clear();
+        self.order.clear();
+        self.tick = 0;
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -399,6 +405,16 @@ impl EventLog {
         let before = subs.entries.len();
         subs.entries.retain(|(entry_id, _)| *entry_id != id);
         subs.entries.len() < before
+    }
+
+    /// Clears buffered events and tracked reactive cascade chains while keeping `next_seq`
+    /// strictly monotonic (never reusing sequence numbers across resets) and preserving
+    /// registered subscribers.
+    pub(crate) fn clear(&self) {
+        let mut inner = lock(&self.inner);
+        inner.buffer.clear();
+        inner.evicted_through = inner.next_seq.saturating_sub(1);
+        inner.chains.clear();
     }
 
     /// Checks whether entering a reactive operation with `cause` is permitted under the configured

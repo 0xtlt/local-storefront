@@ -105,6 +105,14 @@ enum ClockMode {
     },
 }
 
+/// Snapshot of an [`AdminClock`]'s initial configuration so [`crate::AdminApi::reset`] can
+/// restore it cleanly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClockSnapshot {
+    System,
+    Frozen(DateTime<Utc>),
+}
+
 impl Default for AdminClock {
     fn default() -> AdminClock {
         AdminClock::system()
@@ -176,6 +184,22 @@ impl AdminClock {
         *mode = ClockMode::Manual { now: at, origin };
     }
 
+    /// Moves this clock to `at` only if it is already frozen/manual, returning `true` when
+    /// updated and `false` if the clock is following live system time.
+    pub(crate) fn set_if_frozen(&self, at: DateTime<Utc>) -> bool {
+        let mut mode = self
+            .inner
+            .mode
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ClockMode::Manual { origin, .. } = *mode else {
+            return false;
+        };
+        let origin = if at >= origin { origin } else { at };
+        *mode = ClockMode::Manual { now: at, origin };
+        true
+    }
+
     /// Advances this clock by `by`, freezing it first if it was following the live system clock.
     pub fn advance(&self, by: chrono::Duration) -> DateTime<Utc> {
         let mut mode = self
@@ -203,6 +227,31 @@ impl AdminClock {
             .mode
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = ClockMode::System;
+    }
+
+    /// Captures the current clock mode so it can be restored later (for example on reset).
+    pub(crate) fn snapshot(&self) -> ClockSnapshot {
+        match self.mode() {
+            ClockMode::System => ClockSnapshot::System,
+            ClockMode::Manual { now, .. } => ClockSnapshot::Frozen(now),
+        }
+    }
+
+    /// Restores this clock to a previously captured [`ClockSnapshot`], resetting the manual
+    /// throttle origin alongside the wall time.
+    pub(crate) fn restore(&self, snapshot: ClockSnapshot) {
+        let mut mode = self
+            .inner
+            .mode
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *mode = match snapshot {
+            ClockSnapshot::System => ClockMode::System,
+            ClockSnapshot::Frozen(at) => ClockMode::Manual {
+                now: at,
+                origin: at,
+            },
+        };
     }
 }
 
@@ -237,7 +286,13 @@ mod tests {
         clock.set(start + chrono::Duration::seconds(45));
         assert_eq!(ThrottleClock::now(&clock), Duration::from_secs(45));
 
+        assert!(clock.set_if_frozen(start + chrono::Duration::seconds(60)));
+        assert_eq!(clock.now(), start + chrono::Duration::seconds(60));
+        assert_eq!(ThrottleClock::now(&clock), Duration::from_secs(60));
+
         clock.reset_to_system();
+        assert!(!clock.is_frozen());
+        assert!(!clock.set_if_frozen(start));
         assert!(!clock.is_frozen());
     }
 

@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use super::AdminApi;
 pub use crate::events::{AdminEvent, EventCause};
 use crate::outbox::{self, Channel as OutboxChannel};
+use crate::runtime::AdminClock;
 use crate::state::ShopState;
 use crate::version::ApiVersion;
 
@@ -147,6 +148,10 @@ pub struct ExecuteResponse {
     /// Standard GraphQL JSON envelope (`{"errors": [...], "data": ..., "extensions": {...}}`).
     pub body: Value,
     /// Committed events produced by this operation, in strictly increasing `seq` order.
+    ///
+    /// While [`crate::EventLog`] guarantees strict global `seq` order for all subscriber and
+    /// webhook deliveries, under concurrent calls [`AdminApi::execute`] may return while another
+    /// thread is actively draining this batch from the shared FIFO dispatch queue.
     pub events: Vec<AdminEvent>,
     /// API version that answered.
     pub api_version: ApiVersion,
@@ -172,17 +177,78 @@ impl ExecuteResponse {
     }
 }
 
-/// An error looking up or addressing a shop through [`AdminApi`].
+/// Result of advancing a shop's clock or ticking due time-based work via [`AdminApi::tick`],
+/// [`AdminApi::set_clock`], or [`AdminApi::advance_clock`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TickReport {
+    /// Effective shop timestamp after the tick (truncated to whole seconds).
+    pub now: DateTime<Utc>,
+    /// Committed events produced by the tick (such as `payment_schedules/due` or
+    /// `customers/redact`), in strictly increasing `seq` order.
+    ///
+    /// While [`crate::EventLog`] guarantees strict global `seq` order for all subscriber and
+    /// webhook deliveries, under concurrent calls a tick call may return while another thread is
+    /// actively draining this batch from the shared FIFO dispatch queue.
+    pub events: Vec<AdminEvent>,
+    /// Customer GIDs whose scheduled data erasure completed during the tick.
+    pub erased_customer_ids: Vec<String>,
+    /// Number of expired abandoned checkouts deleted during the tick.
+    pub deleted_checkouts: usize,
+}
+
+/// Pre-shaped shop records (and an optional replacement clock) loaded silently into a shop via
+/// [`AdminApi::load_fixture`].
+#[derive(Clone, Debug, Default)]
+pub struct Fixture {
+    /// GraphQL-shaped JSON objects, each with a non-empty string `__typename` and `id`.
+    /// Inserted verbatim: exact GIDs, `createdAt`, and `updatedAt` are preserved.
+    pub records: Vec<Value>,
+    /// Optional replacement clock applied to the target shop.
+    pub clock: Option<AdminClock>,
+}
+
+impl Fixture {
+    /// Creates a fixture carrying `records` without changing the shop's clock.
+    pub fn new(records: Vec<Value>) -> Fixture {
+        Fixture {
+            records,
+            clock: None,
+        }
+    }
+
+    /// Sets an optional replacement clock to apply when loading this fixture.
+    pub fn with_clock(mut self, clock: AdminClock) -> Fixture {
+        self.clock = Some(clock);
+        self
+    }
+}
+
+/// Summary returned by [`AdminApi::load_fixture`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FixtureReport {
+    /// Number of fixture records inserted into the shop.
+    pub loaded: usize,
+    /// Effective timestamp of the target shop after loading the fixture.
+    pub now: DateTime<Utc>,
+}
+
+/// An error addressing or updating a shop through [`AdminApi`] helper methods.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdminError {
     /// The requested shop domain does not exist on this [`AdminApi`] instance.
     ShopNotFound(String),
+    /// The supplied fixture failed validation before any shop state was mutated.
+    InvalidFixture(String),
+    /// The requested clock timestamp is outside the valid RFC 3339 range (years 1..=9999).
+    InvalidClock(String),
 }
 
 impl fmt::Display for AdminError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             AdminError::ShopNotFound(shop) => write!(f, "there is no shop {shop}"),
+            AdminError::InvalidFixture(reason) => write!(f, "invalid fixture: {reason}"),
+            AdminError::InvalidClock(reason) => write!(f, "invalid clock: {reason}"),
         }
     }
 }
