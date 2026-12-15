@@ -592,9 +592,9 @@ fn is_resource_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-/// The access table of a version: `schemas/admin/<version>/access.json`.
+/// Raw JSON layout of `schemas/admin/<version>/access.json`.
 #[derive(Deserialize)]
-pub struct AccessTable {
+struct RawAccessTable {
     query: String,
     mutation: String,
     types: HashMap<String, String>,
@@ -602,52 +602,132 @@ pub struct AccessTable {
     roots: HashMap<String, String>,
 }
 
+/// The pre-parsed, immutable access table of a version: `schemas/admin/<version>/access.json`.
+///
+/// Parsing `RequiredAccess` up front avoids any runtime mutex or global cache during GraphQL
+/// field resolution.
+pub struct AccessTable {
+    query: String,
+    mutation: String,
+    query_types: HashMap<String, RequiredAccess>,
+    mutation_types: HashMap<String, RequiredAccess>,
+    query_fields: HashMap<String, HashMap<String, RequiredAccess>>,
+    mutation_fields: HashMap<String, HashMap<String, RequiredAccess>>,
+    roots: HashMap<String, String>,
+}
+
 /// The access table of a version, parsed the first time a request of the version needs it.
 pub fn for_version(version: ApiVersion) -> &'static AccessTable {
     static PARSED: [OnceLock<AccessTable>; version::COUNT] =
         [const { OnceLock::new() }; version::COUNT];
-    PARSED[version.index()].get_or_init(|| {
-        serde_json::from_str(version.files().access).unwrap_or_else(|error| {
-            panic!("schemas/admin/{version}/access.json is the table tools/admin/access_scopes.mjs writes: {error}")
+    PARSED[version.index()].get_or_init(|| AccessTable::parse(version))
+}
+
+fn parse_type_map(raw: &HashMap<String, String>, root: Root) -> HashMap<String, RequiredAccess> {
+    raw.iter()
+        .filter_map(|(name, text)| {
+            checked(RequiredAccess::parse(text, root)).map(|access| (name.clone(), access))
         })
-    })
+        .collect()
+}
+
+fn parse_field_map(
+    raw: &HashMap<String, HashMap<String, String>>,
+    root: Root,
+) -> HashMap<String, HashMap<String, RequiredAccess>> {
+    raw.iter()
+        .filter_map(|(type_name, fields)| {
+            let parsed: HashMap<String, RequiredAccess> = fields
+                .iter()
+                .filter_map(|(field, text)| {
+                    checked(RequiredAccess::parse(text, root)).map(|access| (field.clone(), access))
+                })
+                .collect();
+            (!parsed.is_empty()).then(|| (type_name.clone(), parsed))
+        })
+        .collect()
 }
 
 impl AccessTable {
-    /// What the root field `field` requires, when it requires a scope: its own text, or for a
-    /// query field without one, that of the type it answers. `None` for a field that needs none
-    /// (`shop`, `app`, `currentAppInstallation`, `webhookSubscriptionCreate`, …), for an unknown
-    /// field, and for one whose requirement names no scope lsf checks.
-    pub fn required_access(&self, root: Root, field: &str) -> Option<RequiredAccess> {
-        let type_name = match root {
-            Root::Query => &self.query,
-            Root::Mutation => &self.mutation,
+    /// Parses the embedded access table of `version` into an owned, lock-free [`AccessTable`].
+    pub fn parse(version: ApiVersion) -> AccessTable {
+        let raw: RawAccessTable = serde_json::from_str(version.files().access).unwrap_or_else(
+            |error| {
+                panic!("schemas/admin/{version}/access.json is the table tools/admin/access_scopes.mjs writes: {error}")
+            },
+        );
+        AccessTable {
+            query_types: parse_type_map(&raw.types, Root::Query),
+            mutation_types: parse_type_map(&raw.types, Root::Mutation),
+            query_fields: parse_field_map(&raw.fields, Root::Query),
+            mutation_fields: parse_field_map(&raw.fields, Root::Mutation),
+            query: raw.query,
+            mutation: raw.mutation,
+            roots: raw.roots,
+        }
+    }
+
+    /// Borrowed version of [`AccessTable::required_access`].
+    pub fn required_access_ref(&self, root: Root, field: &str) -> Option<&RequiredAccess> {
+        let (type_name, fields) = match root {
+            Root::Query => (&self.query, &self.query_fields),
+            Root::Mutation => (&self.mutation, &self.mutation_fields),
         };
-        let text = self
-            .fields
+        fields
             .get(type_name)
             .and_then(|fields| fields.get(field))
             .or_else(|| match root {
-                Root::Query => self.roots.get(field).and_then(|node| self.types.get(node)),
+                Root::Query => self
+                    .roots
+                    .get(field)
+                    .and_then(|node| self.query_types.get(node)),
                 Root::Mutation => None,
-            })?;
-        checked(RequiredAccess::parse(text, root))
+            })
+    }
+
+    /// What the root field `field` requires, when it requires a scope: its own text, or for a
+    /// query field without one, that of the type it answers. `None` for a field that needs none
+    /// (`shop`, `app`, `currentAppInstallation`, `webhookSubscriptionCreate`, ...), for an unknown
+    /// field, and for one whose requirement names no scope lsf checks.
+    pub fn required_access(&self, root: Root, field: &str) -> Option<RequiredAccess> {
+        self.required_access_ref(root, field).cloned()
+    }
+
+    /// Borrowed version of [`AccessTable::field_access`].
+    pub fn field_access_ref(
+        &self,
+        type_name: &str,
+        field: &str,
+        root: Root,
+    ) -> Option<&RequiredAccess> {
+        let fields = match root {
+            Root::Query => &self.query_fields,
+            Root::Mutation => &self.mutation_fields,
+        };
+        fields.get(type_name)?.get(field)
     }
 
     /// What a field of any type requires by its own text (`Shop.productTags`:
     /// "`read_products` access scope."), read for an operation of kind `root`. The type a
     /// field answers may require more: [`AccessTable::type_access`].
     pub fn field_access(&self, type_name: &str, field: &str, root: Root) -> Option<RequiredAccess> {
-        let text = self.fields.get(type_name)?.get(field)?;
-        checked(RequiredAccess::parse(text, root))
+        self.field_access_ref(type_name, field, root).cloned()
+    }
+
+    /// Borrowed version of [`AccessTable::type_access`].
+    pub fn type_access_ref(&self, type_name: &str, root: Root) -> Option<&RequiredAccess> {
+        let types = match root {
+            Root::Query => &self.query_types,
+            Root::Mutation => &self.mutation_types,
+        };
+        types.get(type_name)
     }
 
     /// What reading a record of a type requires (`Customer`: "`read_customers` access scope."),
     /// for an operation of kind `root`. Shopify denies a field that answers such a record,
     /// nested or not, with the field's name: "Access denied for customer field.".
     pub fn type_access(&self, type_name: &str, root: Root) -> Option<RequiredAccess> {
-        let text = self.types.get(type_name)?;
-        checked(RequiredAccess::parse(text, root))
+        self.type_access_ref(type_name, root).cloned()
     }
 }
 
@@ -675,19 +755,14 @@ mod tests {
         let mut named = BTreeSet::new();
         for version in ApiVersion::all() {
             let table = for_version(version);
-            let texts = table
-                .types
+            let accesses = table
+                .query_types
                 .values()
-                .chain(table.fields.values().flat_map(HashMap::values));
-            for text in texts {
-                for root in [Root::Query, Root::Mutation] {
-                    named.extend(
-                        RequiredAccess::parse(text, root)
-                            .alternatives
-                            .into_iter()
-                            .flatten(),
-                    );
-                }
+                .chain(table.mutation_types.values())
+                .chain(table.query_fields.values().flat_map(HashMap::values))
+                .chain(table.mutation_fields.values().flat_map(HashMap::values));
+            for access in accesses {
+                named.extend(access.alternatives.iter().flatten().cloned());
             }
             for topic in crate::admin::webhooks::topics::for_version(version).all() {
                 named.extend(topic.scopes.iter().map(|scope| scope.to_string()));
@@ -843,14 +918,14 @@ mod tests {
     #[test]
     fn reads_every_text_of_the_tables() {
         // Every text names a scope, unless it is about something lsf does not check.
-        let mut texts: Vec<&String> = Vec::new();
+        let mut texts: Vec<String> = Vec::new();
         for version in ApiVersion::all() {
-            let table = for_version(version);
-            texts.extend(table.types.values());
-            texts.extend(table.fields.values().flat_map(HashMap::values));
+            let raw: RawAccessTable = serde_json::from_str(version.files().access).unwrap();
+            texts.extend(raw.types.into_values());
+            texts.extend(raw.fields.into_values().flat_map(HashMap::into_values));
         }
         let mut unchecked = BTreeSet::new();
-        for text in texts {
+        for text in &texts {
             for root in [Root::Query, Root::Mutation] {
                 let access = RequiredAccess::parse(text, root);
                 for set in &access.alternatives {

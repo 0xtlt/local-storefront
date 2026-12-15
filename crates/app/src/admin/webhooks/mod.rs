@@ -24,13 +24,15 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use crate::admin::app_config::AppConfig;
+use crate::admin::runtime::AdminClock;
 
 pub use control::{BuildTrigger, ShopList, TriggerError, TriggerRequest};
 pub use delivery::{
     Deliveries, Delivery, DeliveryFilter, DeliveryOptions, DeliveryState, NewDelivery, Request,
-    Waited,
+    Waited, WebhookDispatcher,
 };
 pub use payload::{Lookup, Records, payload};
+pub use sign::IdGen;
 pub use subscriptions::{
     API_VERSION, AppUrls, Destination, Registry, Subscription, SubscriptionInput, resolve_uri,
 };
@@ -86,6 +88,8 @@ pub struct Webhooks {
     registry: Mutex<Registry>,
     filter: Option<Arc<dyn PayloadFilter>>,
     deliveries: Deliveries,
+    clock: AdminClock,
+    ids: Arc<IdGen>,
     /// The versions payloads are built in: those the server serves.
     versions: Served,
     /// The one version every payload is built in, whatever its subscription asks for:
@@ -110,8 +114,25 @@ pub struct Trigger<'a> {
 
 impl Webhooks {
     /// The webhooks of an app: the subscriptions of its app configuration file, none created yet
-    /// through the Admin API. Starts the workers that deliver them.
+    /// through the Admin API. Spawns zero background threads; call [`Webhooks::start_dispatcher`]
+    /// or [`Webhooks::with_dispatcher`] to enable background HTTP delivery.
     pub fn new(app_subscriptions: Vec<Subscription>, settings: Settings) -> Webhooks {
+        Webhooks::new_with(
+            app_subscriptions,
+            settings,
+            AdminClock::system(),
+            Arc::new(IdGen::random()),
+        )
+    }
+
+    /// Like [`Webhooks::new`], using an explicit [`AdminClock`] and [`IdGen`]. Spawns zero
+    /// background threads.
+    pub fn new_with(
+        app_subscriptions: Vec<Subscription>,
+        settings: Settings,
+        clock: AdminClock,
+        ids: Arc<IdGen>,
+    ) -> Webhooks {
         Webhooks {
             urls: settings.urls,
             client_secret: settings.client_secret,
@@ -119,22 +140,45 @@ impl Webhooks {
             app_subscriptions,
             registry: Mutex::new(Registry::new()),
             filter: None,
-            deliveries: Deliveries::new(settings.delivery),
+            deliveries: Deliveries::with_clock(settings.delivery, clock.clone()),
+            clock,
+            ids,
             versions: Served::default(),
             payload_version: None,
         }
     }
 
     /// The webhooks of the app of `config`, delivered to `app_url` (`--app-url`) or its
-    /// `application_url`.
+    /// `application_url`. Spawns zero background threads.
     pub fn for_app(
         config: &AppConfig,
         app_url: Option<String>,
         client_secret: String,
         delivery: DeliveryOptions,
     ) -> Webhooks {
-        let mut webhooks = Webhooks::new(
-            subscriptions::from_app_config(config, Utc::now()),
+        Webhooks::for_app_with(
+            config,
+            app_url,
+            client_secret,
+            delivery,
+            AdminClock::system(),
+            Arc::new(IdGen::random()),
+        )
+    }
+
+    /// Like [`Webhooks::for_app`], using an explicit [`AdminClock`] and [`IdGen`]. Spawns zero
+    /// background threads.
+    pub fn for_app_with(
+        config: &AppConfig,
+        app_url: Option<String>,
+        client_secret: String,
+        delivery: DeliveryOptions,
+        clock: AdminClock,
+        ids: Arc<IdGen>,
+    ) -> Webhooks {
+        let created_at = clock.now();
+        let mut webhooks = Webhooks::new_with(
+            subscriptions::from_app_config(config, created_at),
             Settings {
                 urls: AppUrls {
                     app_url,
@@ -143,9 +187,24 @@ impl Webhooks {
                 client_secret,
                 delivery,
             },
+            clock,
+            ids,
         );
         webhooks.config_file = config.file_name().to_string();
         webhooks
+    }
+
+    /// Starts the background HTTP delivery workers and returns a [`WebhookDispatcher`] guard that
+    /// shuts them down cleanly on drop.
+    pub fn start_dispatcher(&self) -> WebhookDispatcher {
+        self.deliveries.start_dispatcher()
+    }
+
+    /// Starts background HTTP delivery workers owned by this [`Webhooks`] instance (stopped and
+    /// joined cleanly on drop).
+    pub fn with_dispatcher(self) -> Webhooks {
+        self.deliveries.enable_delivery();
+        self
     }
 
     /// Evaluates the filters of the subscriptions with `filter`.
@@ -339,7 +398,7 @@ impl Webhooks {
     /// shop to its topic (the compliance topics included). Their ids in the log; none when there
     /// is no address and no subscription to the topic.
     pub fn trigger(&self, trigger: &Trigger) -> Vec<u64> {
-        let event_id = sign::new_id();
+        let event_id = self.ids.next_id();
         let occurrence = Occurrence {
             topic: trigger.topic,
             shop: trigger.shop,
@@ -447,7 +506,7 @@ impl Webhooks {
             .as_deref()
             .filter(|url| reference.is_some() && !self.urls.may_send_to(url))
             .map(subscriptions::off_machine);
-        let webhook_id = sign::new_id();
+        let webhook_id = self.ids.next_id();
         let delivery = |request: Option<Request>, notes: Vec<String>| NewDelivery {
             webhook_id: webhook_id.clone(),
             event_id: event_id.to_string(),

@@ -27,8 +27,10 @@ fn demo_api() -> AdminApi {
                 ..DeliveryOptions::default()
             },
             token_seed: Some(7),
+            ..AdminOptions::default()
         },
     )
+    .with_webhook_dispatcher()
 }
 
 /// The `data` of a GraphQL request with the shop's default token, which must have no error.

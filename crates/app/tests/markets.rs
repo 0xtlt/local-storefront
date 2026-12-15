@@ -254,6 +254,7 @@ fn the_status_endpoint_lists_the_family_s_mutations() {
                 ..DeliveryOptions::default()
             },
             token_seed: Some(7),
+            ..AdminOptions::default()
         },
     );
     let response = api

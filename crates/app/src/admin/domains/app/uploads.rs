@@ -221,7 +221,7 @@ fn staged_uploads_create(
         let key = format!(
             "tmp/{shop_id}/{}/{}/{name}",
             folder(&resource),
-            crate::admin::webhooks::sign::new_id()
+            state.next_id()
         );
         let credential = format!("lsf-local-storage/{day}/auto/storage/goog4_request");
         let put = input.get("httpMethod").and_then(Value::as_str) != Some("POST");

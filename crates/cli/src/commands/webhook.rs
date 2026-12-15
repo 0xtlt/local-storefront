@@ -226,7 +226,8 @@ fn trigger(
     // The payload is built in `--api-version`, as Shopify's CLI sends the sample of that version;
     // a subscription that asks for another says so in its delivery's notes.
     let webhooks = Webhooks::for_app(&config, args.app_url.clone(), secret, options)
-        .with_payload_version(version);
+        .with_payload_version(version)
+        .with_dispatcher();
     let shop = samples.shop();
     // A subscription's address that is neither this machine nor `--app-url` is refused before
     // anything is sent: the webhook is signed with the app's secret.

@@ -318,6 +318,7 @@ fn the_status_lists_the_logistics_mutations_and_the_outbox() {
                 ..DeliveryOptions::default()
             },
             token_seed: Some(7),
+            ..AdminOptions::default()
         },
     );
     let response = api

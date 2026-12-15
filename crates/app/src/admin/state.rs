@@ -9,6 +9,7 @@ pub mod seed;
 pub mod value;
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDate, SubsecRound, Utc};
 use chrono_tz::Tz;
@@ -17,6 +18,8 @@ use lsf_core::Store;
 use serde_json::{Map, Value};
 
 use crate::admin::app_config::AdminApp;
+use crate::admin::runtime::AdminClock;
+use crate::admin::webhooks::sign::IdGen;
 
 /// A record: a JSON object in the shape of its GraphQL type, with its GID in `id` and its type in
 /// `__typename`.
@@ -300,6 +303,10 @@ pub struct ShopState {
     /// ([`ShopState::set_id_slot`]).
     id_offset: u64,
     clock: Clock,
+    /// Optional instance-wide clock shared with [`crate::admin::api::AdminApi`].
+    admin_clock: Option<AdminClock>,
+    /// Per-instance UUID generator for emitted events and generated identifiers.
+    ids: Arc<IdGen>,
     events: Vec<Event>,
     /// How many events the shop emitted, ever (a reset does not restart it). Event ids are random
     /// (`Event::id`), not made from it.
@@ -442,6 +449,8 @@ impl ShopState {
             counters: HashMap::new(),
             id_offset: 0,
             clock,
+            admin_clock: None,
+            ids: Arc::new(IdGen::random()),
             events: Vec::new(),
             emitted: 0,
             originals: None,
@@ -540,9 +549,37 @@ impl ShopState {
         self.clock = clock;
     }
 
-    /// The time of the shop: the store data's `now` when it has one, the system clock otherwise.
+    /// Attaches the shared [`AdminClock`] of the owning [`crate::admin::api::AdminApi`].
+    pub fn set_admin_clock(&mut self, clock: AdminClock) {
+        self.admin_clock = Some(clock);
+    }
+
+    /// Attaches the shared [`IdGen`] of the owning [`crate::admin::api::AdminApi`].
+    pub fn set_id_gen(&mut self, ids: Arc<IdGen>) {
+        self.ids = ids;
+    }
+
+    /// Generates a new UUID v4 string using this shop's [`IdGen`].
+    pub fn next_id(&self) -> String {
+        self.ids.next_id()
+    }
+
+    /// Whether the shop's effective clock is frozen (either per-shop or via its [`AdminClock`]).
+    pub fn is_clock_frozen(&self) -> bool {
+        matches!(self.clock, Clock::Frozen(_))
+            || self.admin_clock.as_ref().is_some_and(AdminClock::is_frozen)
+    }
+
+    /// The time of the shop: the store data's `now` when it has one, the attached [`AdminClock`]
+    /// when present, or the system clock otherwise.
     pub fn now(&self) -> DateTime<Utc> {
-        self.clock.now()
+        match self.clock {
+            Clock::Frozen(now) => now.trunc_subsecs(0),
+            Clock::System => self
+                .admin_clock
+                .as_ref()
+                .map_or_else(|| Clock::System.now(), AdminClock::now_secs),
+        }
     }
 
     /// [`ShopState::now`] as a GraphQL `DateTime`: `2026-01-01T00:00:00Z`.
@@ -983,7 +1020,7 @@ impl ShopState {
             shop: self.domain.clone(),
             gid: gid.to_string(),
             at: self.now(),
-            id: crate::admin::webhooks::sign::new_id(),
+            id: self.ids.next_id(),
             snapshot,
         };
         self.events.push(event);

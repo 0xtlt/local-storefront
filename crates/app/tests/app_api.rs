@@ -32,8 +32,10 @@ fn api(store: &lsf_core::Store, app: Option<lsf_app::admin::app_config::AdminApp
                 ..DeliveryOptions::default()
             },
             token_seed: Some(7),
+            ..AdminOptions::default()
         },
     )
+    .with_webhook_dispatcher()
 }
 
 fn request(method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> HttpRequest {

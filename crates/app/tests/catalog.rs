@@ -38,8 +38,10 @@ fn demo_api() -> AdminApi {
                 ..DeliveryOptions::default()
             },
             token_seed: Some(7),
+            ..AdminOptions::default()
         },
     )
+    .with_webhook_dispatcher()
 }
 
 fn graphql_request(api: &AdminApi, token: &str, query: &str, variables: Value) -> Value {

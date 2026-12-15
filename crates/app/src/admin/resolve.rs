@@ -46,8 +46,10 @@ use indexmap::IndexSet;
 use serde_json::{Map, Value, json};
 
 use crate::admin::auth::Grant;
+use crate::admin::auth::scopes::{self, AccessTable};
 use crate::admin::domains::app::pricing::Billing;
 use crate::admin::graphql::{self, FieldContext, FieldError, Output};
+use crate::admin::runtime::AdminRuntime;
 use crate::admin::schema::{Kind, Schema, TypeRef};
 use crate::admin::state::{Record, ShopState, gid_number, gid_type, parse_gid};
 use crate::admin::version::{ApiVersion, adapt};
@@ -181,6 +183,8 @@ const DEFAULTED_PATHS: usize = 50;
 pub struct ShopResolver<'a> {
     state: &'a mut ShopState,
     registry: &'a Registry,
+    /// Optional per-instance runtime providing access tables without global caches.
+    runtime: Option<&'a AdminRuntime>,
     /// What the token grants; `None` grants every scope.
     grant: Option<&'a Grant>,
     /// The webhooks of the app, for the subscriptions the Admin API reads and writes.
@@ -216,6 +220,7 @@ impl<'a> ShopResolver<'a> {
         ShopResolver {
             state,
             registry,
+            runtime: None,
             grant: None,
             webhooks: None,
             version: ApiVersion::default_version(),
@@ -227,6 +232,14 @@ impl<'a> ShopResolver<'a> {
             billing: Billing::BillingApi,
             report: RefCell::new(Report::default()),
         }
+    }
+
+    /// A resolver over a shop using an [`AdminRuntime`] for both its domain registry and its
+    /// per-version access tables.
+    pub fn with_runtime(state: &'a mut ShopState, runtime: &'a AdminRuntime) -> ShopResolver<'a> {
+        let mut resolver = ShopResolver::new(state, runtime.registry());
+        resolver.runtime = Some(runtime);
+        resolver
     }
 
     /// Runs the request in a version of the Admin API: the default one otherwise. Run it with
@@ -321,6 +334,15 @@ impl<'a> ShopResolver<'a> {
     /// The schema of the request's version.
     pub fn schema(&self) -> &'static Schema {
         crate::admin::schema::for_version(self.version)
+    }
+
+    /// The access scope table of the request's version, preferring the instance [`AdminRuntime`]
+    /// when attached.
+    pub(super) fn access_table(&self) -> &AccessTable {
+        match self.runtime {
+            Some(runtime) => runtime.access_table(self.version),
+            None => scopes::for_version(self.version),
+        }
     }
 
     /// How the request's version reads the records differently ([`crate::admin::version::adapt`]).

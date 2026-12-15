@@ -75,14 +75,18 @@ impl Registry {
         Registry::default()
     }
 
+    /// Builds a fresh registry with every domain (`crate::admin::domains::register`), without
+    /// touching any process-global cache.
+    pub fn build_standard() -> Registry {
+        let mut registry = Registry::new();
+        crate::admin::domains::register(&mut registry);
+        registry
+    }
+
     /// The registry of every domain (`crate::admin::domains::register`), built once.
     pub fn standard() -> &'static Registry {
         static STANDARD: OnceLock<Registry> = OnceLock::new();
-        STANDARD.get_or_init(|| {
-            let mut registry = Registry::new();
-            crate::admin::domains::register(&mut registry);
-            registry
-        })
+        STANDARD.get_or_init(Registry::build_standard)
     }
 
     /// Resolves `field` of the object type `type_name` (`"Product"`, `"totalVariants"`) with

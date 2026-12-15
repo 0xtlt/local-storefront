@@ -30,6 +30,7 @@ fn api_with(app: Option<lsf_app::admin::app_config::AdminApp>, app_url: Option<&
                 ..DeliveryOptions::default()
             },
             token_seed: Some(7),
+            ..AdminOptions::default()
         },
     )
 }

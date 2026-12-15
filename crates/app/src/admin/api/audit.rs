@@ -10,7 +10,6 @@
 
 use std::time::Duration;
 
-use chrono::Utc;
 use serde_json::{Value, json};
 
 use super::{AdminApi, HttpRequest};
@@ -63,7 +62,7 @@ pub(super) fn record(
     if !api.webhooks().subscribes(&grant.shop, TOPIC) {
         return;
     }
-    let now = Utc::now();
+    let now = api.clock().now();
     let codes: Vec<Value> = answer
         .get("errors")
         .and_then(Value::as_array)
@@ -76,7 +75,7 @@ pub(super) fn record(
         _ => version.name().to_string(),
     };
     let (app_gid, app_name) = app.unwrap_or_default();
-    let request_id = crate::admin::webhooks::sign::new_id();
+    let request_id = api.next_id();
     let snapshot = crate::admin::state::value::object(json!({
         "__typename": "AdminApiActivity",
         "time": now.timestamp(),
@@ -106,7 +105,7 @@ pub(super) fn record(
         shop: grant.shop.clone(),
         gid: format!("audit/{request_id}"),
         at: now,
-        id: crate::admin::webhooks::sign::new_id(),
+        id: api.next_id(),
         snapshot: Some(snapshot),
     };
     api.webhooks().emit(&event, &Records::default());

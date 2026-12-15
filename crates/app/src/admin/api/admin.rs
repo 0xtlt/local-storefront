@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
-use chrono::Utc;
 use indexmap::IndexMap;
 use lsf_core::Store;
 use serde::Deserialize;
@@ -24,12 +23,14 @@ use crate::admin::domains::app::pricing::Pricing;
 use crate::admin::domains::platform::{self, access::AuthEffect};
 use crate::admin::domains::{app as app_domain, orders};
 use crate::admin::graphql::{self, Bucket, Request};
-use crate::admin::resolve::{Registry, ShopResolver};
+use crate::admin::resolve::ShopResolver;
+use crate::admin::runtime::{AdminClock, AdminRuntime};
 use crate::admin::state::{self, Clock, Event, ShopState, Shops};
 use crate::admin::throttle::{self, Plan, Throttle};
 use crate::admin::version::{self, AdminPath, ApiVersion, Resolution, Served};
 use crate::admin::webhooks::{
-    AppUrls, DeliveryOptions, Settings, TriggerError, TriggerRequest, Webhooks,
+    AppUrls, DeliveryOptions, IdGen, Settings, TriggerError, TriggerRequest, WebhookDispatcher,
+    Webhooks,
 };
 
 /// The answer to a request without a valid access token: Shopify's, word for word.
@@ -93,6 +94,15 @@ pub struct AdminOptions {
     /// they are the same every run of an app and its secret ([`Tokens::stable`]), and those of
     /// an earlier run are taken back. The default tokens are always the same.
     pub token_seed: Option<u64>,
+    /// Deterministic UUID seed for events, webhook deliveries, and request IDs (`None` uses
+    /// per-instance OS entropy, never global mutable state).
+    pub id_seed: Option<u64>,
+    /// Explicit per-instance clock (`None` uses the live system clock while preserving `store.now`
+    /// on seeded shops).
+    pub clock: Option<AdminClock>,
+    /// Read-only runtime holding the domain registry and per-version access tables (`None` uses
+    /// [`AdminRuntime::shared`]).
+    pub runtime: Option<Arc<AdminRuntime>>,
 }
 
 /// A shop of the server, behind its own lock.
@@ -139,7 +149,11 @@ pub struct Reseeded {
 /// Locks are taken in one order: the seed, the tokens, the map of the shops, a shop, the
 /// registry of the webhooks. None is taken while one that comes after it is held.
 pub struct AdminApi {
-    registry: &'static Registry,
+    runtime: Arc<AdminRuntime>,
+    clock: AdminClock,
+    /// Whether `options.clock` was provided explicitly (takes precedence over `store.now`).
+    explicit_clock: bool,
+    ids: Arc<IdGen>,
     /// The seed every shop is made from.
     seed: Mutex<Shops>,
     /// The shops, by domain, the default one first.
@@ -263,7 +277,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl AdminApi {
     /// The Admin API of the store data and the app: the default shop seeded, the app installed
-    /// on it with its scopes and [`crate::admin::auth::default_token`], the webhooks' worker started.
+    /// on it with its scopes and [`crate::admin::auth::default_token`]. Spawns zero background
+    /// threads; call [`AdminApi::start_webhook_dispatcher`] or
+    /// [`AdminApi::with_webhook_dispatcher`] to enable background HTTP webhook delivery.
     pub fn new(store: &Store, options: AdminOptions) -> AdminApi {
         let AdminOptions {
             app,
@@ -272,7 +288,14 @@ impl AdminApi {
             throttle: setting,
             delivery,
             token_seed,
+            id_seed,
+            clock,
+            runtime,
         } = options;
+        let runtime = runtime.unwrap_or_else(AdminRuntime::shared);
+        let explicit_clock = clock.is_some();
+        let clock = clock.unwrap_or_else(AdminClock::system);
+        let ids = Arc::new(IdGen::from_seed(id_seed));
         let client_id = app_domain::client_id(app.as_ref());
         let scopes: Vec<String> = match &app {
             Some(app) => app.config.scopes.clone(),
@@ -293,8 +316,15 @@ impl AdminApi {
             },
         };
         let webhooks = match &app {
-            Some(app) => Webhooks::for_app(&app.config, app_url, client_secret, delivery),
-            None => Webhooks::new(
+            Some(app) => Webhooks::for_app_with(
+                &app.config,
+                app_url,
+                client_secret,
+                delivery,
+                clock.clone(),
+                Arc::clone(&ids),
+            ),
+            None => Webhooks::new_with(
                 Vec::new(),
                 Settings {
                     urls: AppUrls {
@@ -304,6 +334,8 @@ impl AdminApi {
                     client_secret,
                     delivery,
                 },
+                clock.clone(),
+                Arc::clone(&ids),
             ),
         };
         // A relative date of a filter counts from the event, by the shop's clock.
@@ -315,30 +347,35 @@ impl AdminApi {
             )
             .map_err(|error| error.to_string())
         }));
-        let seed = Shops::new(store, app.as_ref());
-        let default = seed
-            .default_shop()
-            .cloned()
-            .unwrap_or_else(|| ShopState::seeded(store, app.as_ref()));
+        let mut seed = Shops::new(store, app.as_ref());
+        seed.amend(|state| attach_shop_runtime(state, &clock, &ids, explicit_clock));
+        let default = seed.default_shop().cloned().unwrap_or_else(|| {
+            let mut state = ShopState::seeded(store, app.as_ref());
+            attach_shop_runtime(&mut state, &clock, &ids, explicit_clock);
+            state
+        });
         let plan = match setting {
             ThrottleSetting::Plan(plan) => plan,
             _ if is_plus(&default) => Plan::PLUS,
             _ => Plan::STANDARD,
         };
-        let throttle = Throttle::new(plan);
+        let throttle = Throttle::with_clock(plan, clock.clone());
         throttle.set_enabled(setting != ThrottleSetting::Off);
         let mut tokens = token_seed.map_or_else(
             || Tokens::stable(&client_id, &auth.client_secret),
             Tokens::with_seed,
         );
-        tokens.install(default.domain(), &client_id, &scopes, Utc::now());
+        tokens.install(default.domain(), &client_id, &scopes, clock.now());
         let mut shops = IndexMap::new();
         shops.insert(
             default.domain().to_string(),
             Arc::new(Mutex::new(LiveShop::new(default, true))),
         );
         AdminApi {
-            registry: Registry::standard(),
+            runtime,
+            clock: clock.clone(),
+            explicit_clock,
+            ids,
             seed: Mutex::new(seed),
             shops: RwLock::new(shops),
             id_slots: Mutex::new(HashMap::new()),
@@ -349,7 +386,7 @@ impl AdminApi {
             auth,
             app,
             scopes,
-            sync: StoreSync::default(),
+            sync: StoreSync::with_clock(clock),
             versions: Served::default(),
             theme: None,
             fetch: crate::admin::sources::FetchOptions::default(),
@@ -364,6 +401,34 @@ impl AdminApi {
             #[cfg(test)]
             test_hooks: Mutex::new(Default::default()),
         }
+    }
+
+    /// The read-only runtime (domain registry and per-version access tables) used by this instance.
+    pub fn runtime(&self) -> &Arc<AdminRuntime> {
+        &self.runtime
+    }
+
+    /// The explicit clock shared by this instance's tokens, throttle, store sync, and webhooks.
+    pub fn clock(&self) -> &AdminClock {
+        &self.clock
+    }
+
+    /// Generates a new UUID v4 string from this instance's [`IdGen`].
+    pub fn next_id(&self) -> String {
+        self.ids.next_id()
+    }
+
+    /// Starts background HTTP webhook delivery workers and returns a [`WebhookDispatcher`] guard
+    /// whose drop stops and joins those workers cleanly.
+    pub fn start_webhook_dispatcher(&self) -> WebhookDispatcher {
+        self.webhooks.start_dispatcher()
+    }
+
+    /// Starts background HTTP webhook delivery workers owned by this [`AdminApi`] instance
+    /// (stopped and joined cleanly when [`AdminApi`] is dropped).
+    pub fn with_webhook_dispatcher(self) -> AdminApi {
+        self.webhooks.deliveries().enable_delivery();
+        self
     }
 
     /// The pages of the server lsf's admin links to, under "Preview" in its navigation, each
@@ -742,7 +807,7 @@ impl AdminApi {
         let cx = oauth::Context {
             app: &self.auth,
             shops: &names,
-            now: Utc::now(),
+            now: self.clock.now(),
         };
         let mut tokens = lock(&self.tokens);
         oauth::launch_url(&cx, &mut tokens, shop, path, user, locale)
@@ -957,7 +1022,8 @@ impl AdminApi {
             let variables = json!({ "input": input });
             let variables = variables.as_object().expect("an object");
             // Shopify's own change, not the app's: every scope.
-            let mut resolver = ShopResolver::new(state, self.registry).with_version(version);
+            let mut resolver =
+                ShopResolver::with_runtime(state, &self.runtime).with_version(version);
             let prepared = graphql::prepare(version.schema(), CREATE, None, variables).ok()?;
             let executed = prepared.execute(&mut resolver);
             let draft = &executed.data["draftOrderCreate"]["draftOrder"];
@@ -976,6 +1042,7 @@ impl AdminApi {
         let mut seed = lock(&self.seed);
         let old_default = seed.default_domain().to_string();
         seed.reseed(store, self.app.as_ref());
+        seed.amend(|state| attach_shop_runtime(state, &self.clock, &self.ids, self.explicit_clock));
         if let Some(root) = &self.theme {
             seed.amend(|state| crate::admin::domains::themes::attach(state, root));
         }
@@ -1018,7 +1085,7 @@ impl AdminApi {
                 &new_default,
                 &self.auth.client_id,
                 &self.scopes,
-                Utc::now(),
+                self.clock.now(),
             );
         }
         // A shop the app is not installed on has no object that runs its Functions, whatever
@@ -1057,8 +1124,9 @@ impl AdminApi {
             if live.default {
                 self.sync.changed();
             }
-            tokens.revoke_shop(&domain, Revocation::Reset, Utc::now());
-            tokens.install(&domain, &self.auth.client_id, &self.scopes, Utc::now());
+            let now = self.clock.now();
+            tokens.revoke_shop(&domain, Revocation::Reset, now);
+            tokens.install(&domain, &self.auth.client_id, &self.scopes, now);
             live.auth_generation += 1;
             domains.push(domain);
         }
@@ -1094,8 +1162,12 @@ impl AdminApi {
             );
         }
         // The map of the shops is released before the tokens are locked (see `AdminApi`).
-        let token =
-            lock(&self.tokens).install(&domain, &self.auth.client_id, &self.scopes, Utc::now());
+        let token = lock(&self.tokens).install(
+            &domain,
+            &self.auth.client_id,
+            &self.scopes,
+            self.clock.now(),
+        );
         Ok((domain, token))
     }
 
@@ -1131,7 +1203,8 @@ impl AdminApi {
             }
         };
         // The map of the shops is released before the tokens are locked (see `AdminApi`).
-        let revoked = lock(&self.tokens).revoke_shop(&domain, Revocation::ShopDeleted, Utc::now());
+        let revoked =
+            lock(&self.tokens).revoke_shop(&domain, Revocation::ShopDeleted, self.clock.now());
         if let Some(shop) = shop {
             lock(&shop).auth_generation += 1;
         }
@@ -1302,11 +1375,11 @@ impl AdminApi {
             scopes: self.scopes.clone(),
             mode: crate::admin::auth::tokens::AccessMode::Offline,
             user: None,
-            issued_at: Utc::now(),
+            issued_at: self.clock.now(),
             expires_at: None,
             source: crate::admin::auth::tokens::GrantSource::Install,
         };
-        let mut resolver = ShopResolver::new(state, self.registry)
+        let mut resolver = ShopResolver::with_runtime(state, &self.runtime)
             .with_version(version)
             .with_grant(&grant);
         match graphql::prepare(version.schema(), query, None, variables) {
@@ -1374,14 +1447,14 @@ impl AdminApi {
                         }
                     }
                     Resolution::NotServed(body) => {
-                        Self::api_headers(HttpResponse::json(404, &body), primary)
+                        self.api_headers(HttpResponse::json(404, &body), primary)
                     }
                 },
-                AdminPath::UnsupportedVersion(asked) => Self::api_headers(
+                AdminPath::UnsupportedVersion(asked) => self.api_headers(
                     HttpResponse::json(404, &self.versions.refusal(asked)),
                     primary,
                 ),
-                AdminPath::Rest { resource, .. } => Self::api_headers(
+                AdminPath::Rest { resource, .. } => self.api_headers(
                     HttpResponse::json(404, &version::rest_not_served_by(&self.versions, resource)),
                     primary,
                 ),
@@ -1401,7 +1474,7 @@ impl AdminApi {
             let cx = oauth::Context {
                 app: &self.auth,
                 shops: &names,
-                now: Utc::now(),
+                now: self.clock.now(),
             };
             let (response, installed) = {
                 let mut tokens = lock(&self.tokens);
@@ -1483,16 +1556,17 @@ impl AdminApi {
         let primary = self.versions.primary();
         let method = request.method.to_ascii_uppercase();
         if method != "GET" && method != "HEAD" {
-            return Self::api_headers(HttpResponse::not_allowed(&method), primary);
+            return self.api_headers(HttpResponse::not_allowed(&method), primary);
         }
         let grant = match self.grant_of(request) {
             Ok(grant) => grant,
             Err(reason) => {
-                return Self::api_headers(
-                    HttpResponse::json(401, &json!({ "errors": INVALID_TOKEN })),
-                    primary,
-                )
-                .header("x-lsf-reason", reason);
+                return self
+                    .api_headers(
+                        HttpResponse::json(401, &json!({ "errors": INVALID_TOKEN })),
+                        primary,
+                    )
+                    .header("x-lsf-reason", reason);
             }
         };
         let mut handles: Vec<String> = Vec::new();
@@ -1509,7 +1583,7 @@ impl AdminApi {
             .into_iter()
             .map(|handle| json!({ "handle": handle }))
             .collect();
-        Self::api_headers(
+        self.api_headers(
             HttpResponse::json(200, &json!({ "access_scopes": scopes })),
             primary,
         )
@@ -1520,15 +1594,16 @@ impl AdminApi {
         let primary = self.versions.primary();
         let body = version::rest_not_served_by(&self.versions, path.trim_start_matches("/admin/"));
         let reason = body["errors"].as_str().unwrap_or_default().to_string();
-        Self::api_headers(HttpResponse::json(404, &body), primary).header("x-lsf-reason", reason)
+        self.api_headers(HttpResponse::json(404, &body), primary)
+            .header("x-lsf-reason", reason)
     }
 
     /// The headers of every answer of the Admin API: `X-Shopify-API-Version`, the version that
     /// answered.
-    fn api_headers(response: HttpResponse, version: ApiVersion) -> HttpResponse {
+    fn api_headers(&self, response: HttpResponse, version: ApiVersion) -> HttpResponse {
         response
             .header("x-shopify-api-version", version.name())
-            .header("x-request-id", crate::admin::webhooks::sign::new_id())
+            .header("x-request-id", self.ids.next_id())
     }
 
     /// `POST /admin/api/<version>/graphql.json`, in `version`: its schema, its access scopes, its
@@ -1536,7 +1611,7 @@ impl AdminApi {
     fn graphql(&self, request: &HttpRequest, version: ApiVersion) -> HttpResponse {
         let method = request.method.to_ascii_uppercase();
         if method != "POST" && method != "GET" {
-            return Self::api_headers(
+            return self.api_headers(
                 HttpResponse::json(
                     405,
                     &json!({"errors": format!("{method} is not allowed: POST the query (or GET it with ?query=)")}),
@@ -1557,7 +1632,7 @@ impl AdminApi {
             } else {
                 reason
             };
-            Self::api_headers(
+            self.api_headers(
                 HttpResponse::json(401, &json!({ "errors": INVALID_TOKEN })),
                 version,
             )
@@ -1570,22 +1645,23 @@ impl AdminApi {
         let query = match graphql_request(request) {
             Ok(query) => query,
             Err(reason) => {
-                return Self::api_headers(
-                    HttpResponse::json(
-                        400,
-                        &json!({"errors": {"query": "Required parameter missing or invalid"}}),
-                    ),
-                    version,
-                )
-                .header("x-lsf-reason", reason);
+                return self
+                    .api_headers(
+                        HttpResponse::json(
+                            400,
+                            &json!({"errors": {"query": "Required parameter missing or invalid"}}),
+                        ),
+                        version,
+                    )
+                    .header("x-lsf-reason", reason);
             }
         };
         // The URLs its mutations read, fetched now: no shop is locked while they download.
-        let access = crate::admin::auth::scopes::for_version(version);
+        let access = self.runtime.access_table(version);
         let may_run = |field: &str| {
             access
-                .required_access(crate::admin::auth::scopes::Root::Mutation, field)
-                .is_none_or(|required| first.allows(&required))
+                .required_access_ref(crate::admin::auth::scopes::Root::Mutation, field)
+                .is_none_or(|required| first.allows(required))
         };
         let fetched = crate::admin::sources::prefetch(
             &crate::admin::sources::urls(&query, &may_run),
@@ -1616,7 +1692,7 @@ impl AdminApi {
         // a data erasure ten days old, a scheduled listing): a change like the request's own.
         self.tick(&mut live.state);
         let origin = origin_of(request);
-        let mut resolver = ShopResolver::new(&mut live.state, self.registry)
+        let mut resolver = ShopResolver::with_runtime(&mut live.state, &self.runtime)
             .with_version(version)
             .with_grant(&grant)
             .with_webhooks(&self.webhooks)
@@ -1682,7 +1758,7 @@ impl AdminApi {
             started.elapsed(),
             app,
         );
-        Self::api_headers(HttpResponse::json(200, &answer), version)
+        self.api_headers(HttpResponse::json(200, &answer), version)
     }
 
     /// What the request's token grants, the shop it is for, and the shop's auth generation it
@@ -1768,7 +1844,7 @@ impl AdminApi {
             return Err("no X-Shopify-Access-Token header: send the token the server printed when it started".to_string());
         };
         let mut tokens = lock(&self.tokens);
-        let now = Utc::now();
+        let now = self.clock.now();
         // A token of an earlier run of lsf, which the backend kept.
         if tokens.lookup(token, now) == Err(TokenError::Unknown)
             && tokens.recognize(token, now)
@@ -1892,7 +1968,7 @@ impl AdminApi {
 
     /// `GET /__lsf/admin`.
     pub fn status(&self) -> Value {
-        let now = Utc::now();
+        let now = self.clock.now();
         let all_shops = self.all_shops();
         // What the tokens say of each shop, copied so the tokens are not locked while a shop
         // is: a shop busy with a long mutation would hold up every request's authentication.
@@ -1990,7 +2066,7 @@ impl AdminApi {
                 "appSubscriptions": self.webhooks.app_subscriptions(),
                 "deliveries": self.webhooks.deliveries().list(&Default::default()).len(),
             },
-            "mutations": self.registry.mutations(),
+            "mutations": self.runtime.registry().mutations(),
             "storeSync": self.sync.status(),
             "shops": shops,
         })
@@ -2071,7 +2147,7 @@ impl AdminApi {
         installed: bool,
         delivered: impl FnOnce(),
     ) -> (usize, usize) {
-        let revoked = lock(&self.tokens).uninstall(domain, &self.auth.client_id, Utc::now());
+        let revoked = lock(&self.tokens).uninstall(domain, &self.auth.client_id, self.clock.now());
         self.auth_changed(domain);
         // From now on only `app/uninstalled` is delivered for the shop, through the
         // subscriptions it had; an app uninstalled already is not uninstalled again.
@@ -2107,7 +2183,7 @@ impl AdminApi {
                     &self.auth.client_id,
                     scopes,
                     *expires_at,
-                    Utc::now(),
+                    self.clock.now(),
                 ),
                 AuthEffect::Destroy { token } => {
                     lock(&self.tokens).revoke(token);
@@ -2168,7 +2244,7 @@ impl AdminApi {
             let before = tokens
                 .installed_scopes(&domain, &self.auth.client_id)
                 .map(<[String]>::to_vec);
-            let token = tokens.install(&domain, &self.auth.client_id, &scopes, Utc::now());
+            let token = tokens.install(&domain, &self.auth.client_id, &scopes, self.clock.now());
             self.note_installs(&tokens);
             (token, before)
         };
@@ -2215,6 +2291,20 @@ impl AdminApi {
             }
         }
         changed
+    }
+}
+
+/// Attaches an [`AdminApi`]'s clock and ID generator to a shop state.
+fn attach_shop_runtime(
+    state: &mut ShopState,
+    clock: &AdminClock,
+    ids: &Arc<IdGen>,
+    override_store_clock: bool,
+) {
+    state.set_admin_clock(clock.clone());
+    state.set_id_gen(Arc::clone(ids));
+    if override_store_clock {
+        state.set_clock(Clock::System);
     }
 }
 
