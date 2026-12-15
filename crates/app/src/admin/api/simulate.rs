@@ -282,7 +282,7 @@ fn clock_json(state: &ShopState) -> Value {
     json!({
         "shop": state.domain(),
         "now": value::date_time(state.now()),
-        "frozen": matches!(state.clock(), Clock::Frozen(_)),
+        "frozen": state.is_clock_frozen(),
     })
 }
 

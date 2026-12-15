@@ -33,11 +33,12 @@ fn options(
             ..DeliveryOptions::default()
         },
         token_seed: Some(7),
+        ..AdminOptions::default()
     }
 }
 
 fn demo_api() -> AdminApi {
-    AdminApi::new(&support::demo_store(), options(None, None))
+    AdminApi::new(&support::demo_store(), options(None, None)).with_webhook_dispatcher()
 }
 
 fn request(method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> HttpRequest {
@@ -396,7 +397,8 @@ fn an_oauth_grant_with_other_scopes_lists_them_and_delivers_scopes_update() {
     let receiver = Receiver::start(SECRET);
     let mut app = support::fixture_app();
     app.config.redirect_urls = vec!["https://app.example.com/auth/callback".to_string()];
-    let api = AdminApi::new(&support::demo_store(), options(Some(app), None));
+    let api =
+        AdminApi::new(&support::demo_store(), options(Some(app), None)).with_webhook_dispatcher();
     let (_, subscribed) = graphql(
         &api,
         &default_token(&api),

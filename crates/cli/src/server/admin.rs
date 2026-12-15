@@ -91,9 +91,10 @@ impl Admin {
                     refusal_hint: Some(secret_source.refusal(&secret, secret_file.as_deref())),
                     ..DeliveryOptions::default()
                 },
-                token_seed: None,
+                ..AdminOptions::default()
             },
         )
+        .with_webhook_dispatcher()
         .with_versions(settings.versions.clone())
         .with_fetch(lsf_app::admin::sources::FetchOptions {
             allow_local: settings.fetch_local,

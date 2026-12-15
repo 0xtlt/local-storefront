@@ -448,7 +448,7 @@ fn delegate_create(m: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Value
         value::uuid(&format!(
             "delegate/{}/{count}/{}",
             state.domain(),
-            crate::admin::webhooks::sign::new_id()
+            state.next_id()
         ))
         .replace('-', "")
     );

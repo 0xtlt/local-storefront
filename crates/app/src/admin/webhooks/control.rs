@@ -15,7 +15,6 @@
 
 use std::time::Duration;
 
-use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -257,7 +256,7 @@ impl Webhooks {
             shop: &shop,
             payload: &payload,
             address: trigger.address.as_deref(),
-            at: Utc::now(),
+            at: self.clock.now(),
         });
         if ids.is_empty() {
             return HttpResponse::error(

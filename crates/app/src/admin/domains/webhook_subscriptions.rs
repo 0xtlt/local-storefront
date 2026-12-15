@@ -216,7 +216,7 @@ fn create(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Value, 
     let (shop, version, now) = (
         mutation.shop().to_string(),
         mutation.api_version().to_string(),
-        chrono::Utc::now(),
+        mutation.state().now(),
     );
     let created = webhooks_of(mutation)?
         .registry()
@@ -257,9 +257,10 @@ fn update(mutation: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<Value, 
         return Ok(payload(json!({"webhookSubscription": null}), &errors));
     }
     let shop = mutation.shop().to_string();
+    let now = mutation.state().now();
     let updated = webhooks_of(mutation)?
         .registry()
-        .update(&shop, &id, input, chrono::Utc::now());
+        .update(&shop, &id, input, now);
     note_filter_fields(mutation, &updated);
     Ok(answered(updated))
 }

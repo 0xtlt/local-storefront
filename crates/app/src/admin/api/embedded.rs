@@ -23,7 +23,7 @@ use super::{AdminApi, HttpRequest, HttpResponse, escape_html};
 use crate::admin::assets;
 use crate::admin::auth::oauth::{self, DEFAULT_USER};
 use crate::admin::graphql;
-use crate::admin::resolve::{Registry, ShopResolver};
+use crate::admin::resolve::ShopResolver;
 
 /// Where the page's files are served.
 pub const ASSETS: &str = "/__lsf/admin/assets";
@@ -727,7 +727,7 @@ fn resources(api: &AdminApi, request: &HttpRequest) -> HttpResponse {
         return HttpResponse::error(500, "the variables are not an object");
     };
     let answer = api.change_shop(&shop, |state| {
-        let mut resolver = ShopResolver::new(state, Registry::standard()).with_version(version);
+        let mut resolver = ShopResolver::with_runtime(state, api.runtime()).with_version(version);
         graphql::prepare(version.schema(), document, None, variables)
             .map(|prepared| prepared.execute(&mut resolver))
             .map_err(|errors| {

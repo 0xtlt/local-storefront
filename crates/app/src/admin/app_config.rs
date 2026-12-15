@@ -664,7 +664,7 @@ pub fn resolve_config_file(
     )
 }
 
-pub(crate) fn resolve_config_file_with_store(
+pub fn resolve_config_file_with_store(
     dir: &Path,
     root: &Path,
     config: Option<&str>,
@@ -969,7 +969,7 @@ pub fn localized(dir: &Path, text: &str) -> Result<String, String> {
         .ok_or_else(|| format!("`{text}`: {shown} has no text at `{key}`"))
 }
 
-pub(crate) fn parse_declared_definitions(
+pub fn parse_declared_definitions(
     table: &toml::Table,
     owner: &str,
     file_name: &str,
@@ -1032,7 +1032,7 @@ fn strings(value: Option<&toml::Value>) -> Vec<String> {
     }
 }
 
-pub(crate) fn parse_app_config(table: &toml::Table, file_name: Option<String>) -> AppConfig {
+pub fn parse_app_config(table: &toml::Table, file_name: Option<String>) -> AppConfig {
     let section = |name: &str| table.get(name).and_then(|value| value.as_table());
     let text_in = |table: Option<&toml::Table>, key: &str| {
         table

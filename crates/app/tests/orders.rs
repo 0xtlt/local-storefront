@@ -32,8 +32,10 @@ fn api() -> AdminApi {
                 ..DeliveryOptions::default()
             },
             token_seed: Some(7),
+            ..AdminOptions::default()
         },
     )
+    .with_webhook_dispatcher()
 }
 
 /// The answer to a GraphQL request with the default token.
@@ -468,6 +470,7 @@ fn the_order_definitions_of_the_app_toml_copy_the_cart_metafields() {
             throttle: ThrottleSetting::Store,
             delivery: DeliveryOptions::default(),
             token_seed: Some(7),
+            ..AdminOptions::default()
         },
     );
     let answer = graphql(
@@ -767,8 +770,10 @@ fn after_an_uninstall_an_order_delivers_nothing_and_a_reinstall_brings_the_app_s
                 ..DeliveryOptions::default()
             },
             token_seed: Some(7),
+            ..AdminOptions::default()
         },
-    );
+    )
+    .with_webhook_dispatcher();
     let post = |path: &str, body: Value| {
         let response = api
             .handle(&HttpRequest {

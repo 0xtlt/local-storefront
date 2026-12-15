@@ -285,7 +285,7 @@ impl Webhooks {
     /// Signs and queues an Event, logged under its topic (`Product`). Its id in the log.
     pub fn send_event(&self, event: Outgoing<'_>) -> u64 {
         let text = serde_json::to_string(&event.body).unwrap_or_default();
-        let webhook_id = sign::new_id();
+        let webhook_id = self.ids.next_id();
         let headers: Vec<(String, String)> = [
             ("Content-Type", "application/json".to_string()),
             ("Shopify-Topic", event.subscription.topic.clone()),

@@ -20,6 +20,8 @@ mod tests;
 
 use std::collections::HashMap;
 
+pub use crate::admin::runtime::{AdminClock, AdminRuntime};
+pub use crate::admin::webhooks::{IdGen, WebhookDispatcher};
 pub use admin::{AdminApi, AdminOptions, INVALID_TOKEN, Preview, Reseeded, ThrottleSetting};
 pub use backend::BackendWatch;
 pub use sync::Synced;

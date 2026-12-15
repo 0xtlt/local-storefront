@@ -138,6 +138,7 @@ fn webhooks(
         SECRET.to_string(),
         options,
     )
+    .with_dispatcher()
 }
 
 fn subscription(topics: &[&str], uri: &str) -> WebhookSubscriptionConfig {
@@ -956,7 +957,7 @@ fn a_webhook_is_sent_to_this_machine_or_to_the_app_url_only() {
         webhook_subscriptions: vec![subscription(&["products/update"], "/hooks")],
         ..Default::default()
     };
-    let remote = Webhooks::for_app(&config, None, SECRET.to_string(), options());
+    let remote = Webhooks::for_app(&config, None, SECRET.to_string(), options()).with_dispatcher();
     remote.emit(
         &event("products/update", "gid://shopify/Product/1"),
         &lookup(),
@@ -1011,7 +1012,8 @@ fn a_name_under_localhost_is_this_machine_and_is_delivered_to_the_loopback() {
         ],
         ..Default::default()
     };
-    let webhooks = Webhooks::for_app(&config, None, SECRET.to_string(), options());
+    let webhooks =
+        Webhooks::for_app(&config, None, SECRET.to_string(), options()).with_dispatcher();
     assert_eq!(
         webhooks.summary(),
         format!("2 subscriptions of shopify.app.toml → http://app.localhost:{port}")
@@ -1600,7 +1602,8 @@ fn summary_and_subscription_ids_name_the_config_file_read() {
         webhook_subscriptions: vec![subscription(&["orders/create"], "/webhooks")],
         ..Default::default()
     };
-    let webhooks = Webhooks::for_app(&config, None, SECRET.to_string(), options());
+    let webhooks =
+        Webhooks::for_app(&config, None, SECRET.to_string(), options()).with_dispatcher();
     assert_eq!(
         webhooks.summary(),
         "1 subscription of shopify.app.dev.toml → http://localhost:3999"

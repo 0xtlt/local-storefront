@@ -27,6 +27,7 @@ fn api() -> AdminApi {
                 ..DeliveryOptions::default()
             },
             token_seed: Some(11),
+            ..AdminOptions::default()
         },
     )
 }
@@ -310,6 +311,7 @@ fn eventbridge_and_pubsub_subscriptions_are_made_and_their_deliveries_logged_not
             throttle: ThrottleSetting::Off,
             delivery: DeliveryOptions::default(),
             token_seed: Some(12),
+            ..AdminOptions::default()
         },
     );
     let token = api.token(&api.default_shop());

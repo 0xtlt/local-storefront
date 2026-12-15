@@ -15,6 +15,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::io::Read;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,7 @@ use serde::Serialize;
 
 use super::sign::USER_AGENT;
 use super::subscriptions::Subscription;
+use crate::admin::runtime::AdminClock;
 
 /// How deliveries are sent.
 #[derive(Clone, Debug)]
@@ -260,8 +262,13 @@ struct Shared {
     /// Wakes the waiters: a delivery changed.
     changed: Condvar,
     options: DeliveryOptions,
+    clock: AdminClock,
     /// Prints a line for each delivery the backend refuses ([`Deliveries::print_refusals`]).
     refusals: OnceLock<RefusalLog>,
+    /// Live worker threads currently running for this log.
+    active_workers: AtomicUsize,
+    /// Total worker threads ever spawned for this log.
+    spawned_workers: AtomicUsize,
 }
 
 /// What prints the line of a delivery the backend refused.
@@ -276,16 +283,96 @@ impl Shared {
     }
 }
 
-/// The log of deliveries, and the workers that send them. Dropping it stops the workers (one in
-/// the middle of a request finishes it first).
+/// Background HTTP worker pool delivering queued webhooks for a [`Deliveries`] log.
+///
+/// Dropping the dispatcher signals its workers to stop and joins them cleanly (a worker in
+/// the middle of an HTTP request finishes that request first).
+pub struct WebhookDispatcher {
+    shared: Arc<Shared>,
+    stop: Arc<AtomicBool>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl WebhookDispatcher {
+    /// Starts the background HTTP delivery workers (`lsf-webhooks-*`) for `deliveries`.
+    pub fn start(deliveries: &Deliveries) -> WebhookDispatcher {
+        let shared = Arc::clone(&deliveries.shared);
+        let stop = Arc::new(AtomicBool::new(false));
+        let count = shared.options.workers.max(1);
+        let agent = agent(&shared.options);
+        let mut workers = Vec::with_capacity(count);
+        for index in 0..count {
+            let worker_shared = Arc::clone(&shared);
+            let worker_stop = Arc::clone(&stop);
+            let worker_agent = agent.clone();
+            // Increment active_workers before spawning so a fast-exiting worker can never
+            // decrement before the parent increments; roll back if spawn fails.
+            shared.active_workers.fetch_add(1, Ordering::AcqRel);
+            if let Ok(handle) = std::thread::Builder::new()
+                .name(format!("lsf-webhooks-{index}"))
+                .spawn(move || {
+                    struct ActiveGuard(Arc<Shared>);
+                    impl Drop for ActiveGuard {
+                        fn drop(&mut self) {
+                            self.0.active_workers.fetch_sub(1, Ordering::AcqRel);
+                        }
+                    }
+                    let _guard = ActiveGuard(Arc::clone(&worker_shared));
+                    work(&worker_shared, &worker_stop, &worker_agent);
+                })
+            {
+                shared.spawned_workers.fetch_add(1, Ordering::AcqRel);
+                workers.push(handle);
+            } else {
+                shared.active_workers.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        WebhookDispatcher {
+            shared,
+            stop,
+            workers,
+        }
+    }
+
+    /// Number of worker threads started by this dispatcher.
+    pub fn worker_count(&self) -> usize {
+        self.workers.len()
+    }
+}
+
+impl Drop for WebhookDispatcher {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Acquire and release the log mutex before notifying so no worker misses `stop`
+        // between checking it and entering `work.wait(...)`.
+        let guard = self.shared.lock();
+        drop(guard);
+        self.shared.work.notify_all();
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// The log of deliveries, with opt-in background HTTP delivery workers.
+///
+/// Constructing [`Deliveries`] spawns zero OS threads. Call [`Deliveries::start_dispatcher`] (or
+/// [`Deliveries::enable_delivery`]) to start the background HTTP workers when HTTP delivery is
+/// desired.
 pub struct Deliveries {
     shared: Arc<Shared>,
+    dispatcher: Mutex<Option<WebhookDispatcher>>,
 }
 
 impl Deliveries {
-    /// Starts the workers.
+    /// Creates an empty delivery log without spawning any background threads.
     pub fn new(options: DeliveryOptions) -> Deliveries {
-        let workers = options.workers.max(1);
+        Deliveries::with_clock(options, AdminClock::system())
+    }
+
+    /// Creates an empty delivery log using `clock` for attempt timestamps, without spawning any
+    /// background threads.
+    pub fn with_clock(options: DeliveryOptions, clock: AdminClock) -> Deliveries {
         let shared = Arc::new(Shared {
             log: Mutex::new(Log {
                 entries: VecDeque::new(),
@@ -296,18 +383,43 @@ impl Deliveries {
             work: Condvar::new(),
             changed: Condvar::new(),
             options,
+            clock,
             refusals: OnceLock::new(),
+            active_workers: AtomicUsize::new(0),
+            spawned_workers: AtomicUsize::new(0),
         });
-        let agent = agent(&shared.options);
-        for index in 0..workers {
-            let shared = Arc::clone(&shared);
-            let agent = agent.clone();
-            // A worker that cannot start leaves the deliveries pending: the log says so.
-            let _ = std::thread::Builder::new()
-                .name(format!("lsf-webhooks-{index}"))
-                .spawn(move || work(&shared, &agent));
+        Deliveries {
+            shared,
+            dispatcher: Mutex::new(None),
         }
-        Deliveries { shared }
+    }
+
+    /// Starts background HTTP delivery workers and returns a [`WebhookDispatcher`] guard whose
+    /// drop stops and joins those workers cleanly.
+    pub fn start_dispatcher(&self) -> WebhookDispatcher {
+        WebhookDispatcher::start(self)
+    }
+
+    /// Starts background HTTP delivery workers owned by this [`Deliveries`] instance if none are
+    /// already owned. They stop and join cleanly when [`Deliveries`] is dropped.
+    pub fn enable_delivery(&self) {
+        let mut guard = self
+            .dispatcher
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_none() {
+            *guard = Some(WebhookDispatcher::start(self));
+        }
+    }
+
+    /// Number of background worker threads currently alive for this delivery log.
+    pub fn active_workers(&self) -> usize {
+        self.shared.active_workers.load(Ordering::Acquire)
+    }
+
+    /// Total number of background worker threads ever spawned for this delivery log.
+    pub fn spawned_workers(&self) -> usize {
+        self.shared.spawned_workers.load(Ordering::Acquire)
     }
 
     pub fn options(&self) -> &DeliveryOptions {
@@ -423,6 +535,12 @@ impl Drop for Deliveries {
         self.shared.lock().shutdown = true;
         self.shared.work.notify_all();
         self.shared.changed.notify_all();
+        let dispatcher = self
+            .dispatcher
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        drop(dispatcher);
     }
 }
 
@@ -516,13 +634,13 @@ impl ureq::unversioned::resolver::Resolver for LocalhostNames {
     }
 }
 
-/// A worker: sends the deliveries that are due, until the log is dropped.
-fn work(shared: &Shared, agent: &ureq::Agent) {
+/// A worker: sends the deliveries that are due, until stopped or the log is dropped.
+fn work(shared: &Shared, stop: &AtomicBool, agent: &ureq::Agent) {
     loop {
         let job = {
             let mut log = shared.lock();
             loop {
-                if log.shutdown {
+                if log.shutdown || stop.load(Ordering::SeqCst) {
                     return;
                 }
                 let now = Instant::now();
@@ -557,7 +675,7 @@ fn work(shared: &Shared, agent: &ureq::Agent) {
             }
         };
         let (id, url, request) = job;
-        let attempt = attempt(agent, &url, &request, &shared.options);
+        let attempt = attempt(agent, &url, &request, &shared.options, &shared.clock);
         let mut log = shared.lock();
         let retries = shared.options.retry_delays.len();
         let Some(delivery) = log.entries.iter_mut().find(|delivery| delivery.id == id) else {
@@ -628,8 +746,9 @@ fn attempt(
     url: &str,
     request: &Request,
     options: &DeliveryOptions,
+    clock: &AdminClock,
 ) -> Attempt {
-    let started_at = Utc::now();
+    let started_at = clock.now();
     let start = Instant::now();
     let outcome = post(agent, url, request);
     let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);

@@ -4,7 +4,6 @@
 //! customers of the store data rather than Shopify's examples. A topic whose type the shop has
 //! no record of falls back to the built-in sample of [`samples::fixed`].
 
-use chrono::Utc;
 use serde_json::{Value, json};
 
 use crate::admin::state::{Record, ShopState};
@@ -137,7 +136,7 @@ pub fn sample(shop: &ShopState, topic: &str, id: Option<&str>) -> Result<Sample,
     {
         record.insert(
             DELETED_AT.into(),
-            json!(crate::admin::state::value::date_time(Utc::now())),
+            json!(crate::admin::state::value::date_time(shop.now())),
         );
     }
     // A sync of a feed is of one of the products of its channel.
@@ -182,7 +181,7 @@ fn representative(shop: &ShopState, topic: &str) -> Option<Record> {
     first.map(|mut order| {
         order.insert(
             "cancelledAt".into(),
-            json!(crate::admin::state::value::date_time(Utc::now())),
+            json!(crate::admin::state::value::date_time(shop.now())),
         );
         order.insert("cancelReason".into(), json!("CUSTOMER"));
         order

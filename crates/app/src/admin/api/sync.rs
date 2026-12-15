@@ -16,6 +16,7 @@ use lsf_core::diagnostics::Diagnostics;
 use lsf_core::store::load::Overlay;
 use serde_json::{Map, Value, json};
 
+use crate::admin::runtime::AdminClock;
 use crate::admin::state::{Clock, ShopState};
 
 /// What the Admin API changed in the default shop, as store data.
@@ -60,10 +61,20 @@ pub(super) struct StoreSync {
     /// When the overlay goes stale by itself, as Unix seconds (`0`: never): on the system clock,
     /// the next start or end of an app discount it runs or will run. Passing it counts a change.
     stale_at: AtomicI64,
+    clock: AdminClock,
     inner: Mutex<Option<Inner>>,
 }
 
 impl StoreSync {
+    pub(super) fn with_clock(clock: AdminClock) -> StoreSync {
+        StoreSync {
+            changes: AtomicU64::new(0),
+            stale_at: AtomicI64::new(0),
+            clock,
+            inner: Mutex::new(None),
+        }
+    }
+
     fn inner(&self) -> MutexGuard<'_, Option<Inner>> {
         self.inner
             .lock()
@@ -73,7 +84,7 @@ impl StoreSync {
     /// How many times the default shop changed, counting the time that made the overlay stale
     /// (see `stale_at`) as a change. Cheap: no lock.
     pub(super) fn changes(&self) -> u64 {
-        self.changes_at(chrono::Utc::now().timestamp())
+        self.changes_at(self.clock.now().timestamp())
     }
 
     /// [`StoreSync::changes`] at `now`, in Unix seconds.

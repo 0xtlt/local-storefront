@@ -54,8 +54,10 @@ fn api(receiver: &Receiver, filter: Option<&str>) -> AdminApi {
                 ..DeliveryOptions::default()
             },
             token_seed: Some(7),
+            ..AdminOptions::default()
         },
     )
+    .with_webhook_dispatcher()
 }
 
 fn graphql(api: &AdminApi, query: &str, variables: Value) -> Value {

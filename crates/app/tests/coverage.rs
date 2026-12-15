@@ -84,6 +84,7 @@ fn api() -> AdminApi {
                 ..DeliveryOptions::default()
             },
             token_seed: Some(7),
+            ..AdminOptions::default()
         },
     )
 }

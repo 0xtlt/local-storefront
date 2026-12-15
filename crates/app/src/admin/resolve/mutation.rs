@@ -303,12 +303,15 @@ pub const INTERNAL_SERVER_ERROR: &str = "INTERNAL_SERVER_ERROR";
 /// with what went wrong in `extensions.lsf.panic`. The shop is put back as it was before the
 /// mutation.
 pub fn internal_error(panic: &(dyn std::any::Any + Send)) -> FieldError {
+    internal_error_with_id(panic, crate::admin::webhooks::sign::new_id())
+}
+
+fn internal_error_with_id(panic: &(dyn std::any::Any + Send), id: String) -> FieldError {
     let what = panic
         .downcast_ref::<&str>()
         .map(|text| text.to_string())
         .or_else(|| panic.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "a panic".to_string());
-    let id = crate::admin::webhooks::sign::new_id();
     FieldError::new(format!(
         "Internal error. Looks like something went wrong on our end.\nRequest ID: {id} \
          (include this in support requests)."
@@ -361,7 +364,10 @@ pub(super) fn run(
     let (result, panicked) =
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut mutation, ctx))) {
             Ok(result) => (result, false),
-            Err(panic) => (Err(internal_error(&*panic)), true),
+            Err(panic) => (
+                Err(internal_error_with_id(&*panic, mutation.state.next_id())),
+                true,
+            ),
         };
     let Mutation {
         savepoint,

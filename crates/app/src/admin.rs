@@ -16,6 +16,7 @@ pub mod graphql;
 pub mod outbox;
 pub mod partner;
 pub mod resolve;
+pub mod runtime;
 pub mod schema;
 pub mod search;
 pub mod sources;
