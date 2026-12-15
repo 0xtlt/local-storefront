@@ -97,25 +97,25 @@ pub fn schema() -> &'static Schema {
     schema_for(DEFAULT_VERSION)
 }
 
-/// The schema of the Partner API for `version`, parsed on first use: 2027-01 has its own
-/// introspection (`schemas/partner/2027-01`), while 2026-07 and 2026-10 share 2026-10's.
+/// The schema of the Partner API for `version`, decoded on first use from the compile-time
+/// pre-parsed binary built from `schemas/partner/<version>/partner.graphql` and
+/// `introspection.graphql`: 2027-01 has its own introspection, while 2026-07 and 2026-10 share
+/// 2026-10's.
 pub fn schema_for(version: &str) -> &'static Schema {
+    const BASE_LZ4: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/partner-2026-10.schema.lz4"));
+    const V2027_01_LZ4: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/partner-2027-01.schema.lz4"));
     static V2026_10: OnceLock<Schema> = OnceLock::new();
     static V2027_01: OnceLock<Schema> = OnceLock::new();
     match version {
         "2027-01" => V2027_01.get_or_init(|| {
-            Schema::parse(
-                include_str!("../schemas/partner/2027-01/partner.graphql"),
-                include_str!("../schemas/partner/2027-01/introspection.graphql"),
-            )
-            .unwrap_or_else(|error| panic!("the 2027-01 Partner API schema of lsf parses: {error}"))
+            crate::schema::decode_preparsed_delta(BASE_LZ4, V2027_01_LZ4).unwrap_or_else(|error| {
+                panic!("the 2027-01 Partner API schema of lsf decodes: {error}")
+            })
         }),
         _ => V2026_10.get_or_init(|| {
-            Schema::parse(
-                include_str!("../schemas/partner/2026-10/partner.graphql"),
-                include_str!("../schemas/partner/2026-10/introspection.graphql"),
-            )
-            .unwrap_or_else(|error| panic!("the Partner API schema of lsf parses: {error}"))
+            crate::schema::decode_preparsed(BASE_LZ4)
+                .unwrap_or_else(|error| panic!("the Partner API schema of lsf decodes: {error}"))
         }),
     }
 }

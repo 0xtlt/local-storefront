@@ -39,8 +39,8 @@ toml = "0.9"
 # parser of their own (`graphql::parse`), which keeps what graphql-ruby's errors report: see
 # `docs/admin/design.md`.
 graphql-parser = "0.4"
-# Decompresses the embedded schema of the Admin API (`schemas/admin/<version>/admin.graphql.br`).
-brotli = { version = "9", default-features = false, features = ["std"] }
+# Decompresses the compile-time pre-parsed Admin and Partner schema binaries.
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 # The HMACs Shopify signs OAuth redirects, session tokens and webhooks (`X-Shopify-Hmac-Sha256`)
 # with, as the `hmac_sha256` filter of lsf-theme signs.
 hmac = "0.13"
@@ -51,6 +51,16 @@ form_urlencoded = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Optional HTTP client for webhook delivery workers and remote source prefetching (`network`).
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"], optional = true }
+
+[build-dependencies]
+brotli-decompressor = "6"
+graphql-parser = "0.4"
+indexmap.workspace = true
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+brotli-decompressor = "6"
 
 [[test]]
 name = "api"
