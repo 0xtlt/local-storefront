@@ -1533,7 +1533,7 @@ fn build(
             // lsf's admin with the app open, for an embedded app.
             "admin": state.admin.as_ref().and_then(|admin| admin.embedded_path()),
             // GraphiQL on the Admin API, when the server runs it.
-            "graphiql": state.admin.as_ref().map(|_| lsf_app::admin::graphiql::PATH),
+            "graphiql": state.admin.as_ref().map(|_| lsf_admin::graphiql::PATH),
         },
     })
 }

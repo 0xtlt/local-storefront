@@ -7,6 +7,6 @@
 //! - [`admin`] serves the GraphQL Admin API of a shop seeded from the store data, the OAuth
 //!   endpoints and the webhooks of the app, and syncs what the backend changes into the store.
 
-pub mod admin;
+pub use lsf_admin as admin;
 pub mod checkout;
 pub mod config;

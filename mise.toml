@@ -62,27 +62,27 @@ description = "Measure the RAM and CPU of a release build of lsf, suite by suite
 run = "node tools/admin/bench.mjs"
 
 [tasks."admin:version"]
-description = "Write everything a version of the Admin API needs (crates/app/schemas/admin/<version>, its test fixtures) from the pinned @shopify/dev-mcp package, or shopify.dev for a version it lacks, and print what is left to do: mise run admin:version -- 2027-01"
+description = "Write everything a version of the Admin API needs (crates/admin/schemas/admin/<version>, its test fixtures) from the pinned @shopify/dev-mcp package, or shopify.dev for a version it lacks, and print what is left to do: mise run admin:version -- 2027-01"
 run = "node tools/admin/add_version.mjs"
 
 [tasks."admin:schema"]
-description = "Regenerate the schema of a version of the GraphQL Admin API of lsf-app (crates/app/schemas/admin/<version>) from the pinned @shopify/dev-mcp package: mise run admin:schema [-- --version 2027-01]"
+description = "Regenerate the schema of a version of the GraphQL Admin API of lsf-admin (crates/admin/schemas/admin/<version>) from the pinned @shopify/dev-mcp package: mise run admin:schema [-- --version 2027-01]"
 run = "node tools/admin/admin_schema.mjs"
 
 [tasks."partner:schema"]
-description = "Regenerate the schema of the Partner API lsf serves (crates/app/schemas/partner/2026-10) from the pinned @shopify/dev-mcp package, and say which versions share it: mise run partner:schema [-- --version 2027-01]"
+description = "Regenerate the schema of the Partner API lsf serves (crates/admin/schemas/partner/2026-10) from the pinned @shopify/dev-mcp package, and say which versions share it: mise run partner:schema [-- --version 2027-01]"
 run = "node tools/admin/partner_schema.mjs"
 
 [tasks."admin:access-scopes"]
-description = "Regenerate the access scopes and the search filters of a version of the Admin API (crates/app/schemas/admin/<version>/access.json, search.json) from the pinned @shopify/dev-mcp package: mise run admin:access-scopes [-- --version 2027-01]"
+description = "Regenerate the access scopes and the search filters of a version of the Admin API (crates/admin/schemas/admin/<version>/access.json, search.json) from the pinned @shopify/dev-mcp package: mise run admin:access-scopes [-- --version 2027-01]"
 run = "node tools/admin/access_scopes.mjs"
 
 [tasks."admin:topics"]
-description = "Regenerate the webhook topics of a version of the Admin API (crates/app/schemas/admin/<version>/topics.json) from the pinned @shopify/dev-mcp package: mise run admin:topics [-- --version 2027-01]"
+description = "Regenerate the webhook topics of a version of the Admin API (crates/admin/schemas/admin/<version>/topics.json) from the pinned @shopify/dev-mcp package: mise run admin:topics [-- --version 2027-01]"
 run = "node tools/admin/webhook_topics.mjs"
 
 [tasks."admin:webhook-examples"]
-description = "Download Shopify's example webhook payloads of a version (crates/app/tests/fixtures/webhooks/examples-<version>.json), which the payload tests compare with: mise run admin:webhook-examples [-- --version 2027-01]"
+description = "Download Shopify's example webhook payloads of a version (crates/admin/tests/fixtures/webhooks/examples-<version>.json), which the payload tests compare with: mise run admin:webhook-examples [-- --version 2027-01]"
 run = "node tools/admin/webhook_examples.mjs"
 
 [tasks."checkout:packages"]

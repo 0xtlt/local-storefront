@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Writes the schema of Shopify's GraphQL Partner API that lsf-app serves
-// (crates/app/schemas/partner/<version>/):
+// (crates/admin/schemas/partner/<version>/):
 //
 // - `partner.graphql`: the SDL of the whole schema, with every description, deprecation, default
 //   value and directive, in the order of Shopify's introspection (what lsf's introspection
@@ -16,7 +16,7 @@
 //
 // `--version <v>` writes another version (default 2026-10). The script also says which other
 // versions of the package have the same introspection: lsf serves those with the same files
-// (`crates/app/src/admin/partner.rs`, `SERVED`).
+// (`crates/admin/src/partner.rs`, `SERVED`).
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -43,7 +43,7 @@ function versions() {
 
 export function generate(version) {
   const schema = introspection(version);
-  const out = join(root, "crates/app/schemas/partner", version);
+  const out = join(root, "crates/admin/schemas/partner", version);
   const header = `# Shopify GraphQL Partner API ${version}, from the introspection of ${PACKAGE}, package/dist/data/partner_${version}.json.gz (sha256 ${SHA256}), by tools/admin/partner_schema.mjs: do not edit.`;
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "partner.graphql"), `${header}\n\n${printSchema(schema)}`);

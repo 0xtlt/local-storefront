@@ -2316,22 +2316,39 @@ dependencies = [
 ]
 
 [[package]]
-name = "lsf-app"
+name = "lsf-admin"
 version = "0.3.3"
 dependencies = [
  "base64 0.23.1",
  "brotli",
  "chrono",
  "chrono-tz",
- "deterministic-wasi-ctx",
  "flate2",
  "form_urlencoded",
  "graphql-parser",
  "hmac",
  "indexmap 2.14.2",
  "lsf-core",
- "oxc",
  "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "toml",
+ "ureq",
+]
+
+[[package]]
+name = "lsf-app"
+version = "0.3.3"
+dependencies = [
+ "brotli",
+ "chrono",
+ "deterministic-wasi-ctx",
+ "graphql-parser",
+ "indexmap 2.14.2",
+ "lsf-admin",
+ "lsf-core",
+ "oxc",
  "rmp-serde",
  "rustls",
  "serde",
@@ -2364,6 +2381,7 @@ dependencies = [
  "indexmap 2.14.2",
  "libc",
  "lightningcss",
+ "lsf-admin",
  "lsf-app",
  "lsf-core",
  "lsf-fmt",

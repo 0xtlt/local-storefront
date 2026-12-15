@@ -47,7 +47,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderName, HeaderValue, Request as HttpRequest, Response, StatusCode};
-use lsf_app::admin::api::BackendWatch;
+use lsf_admin::api::BackendWatch;
 
 /// What an answer of the backend may weigh.
 const MAX_ANSWER: u64 = 256 << 20;

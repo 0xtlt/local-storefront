@@ -16,6 +16,7 @@ lsf-core.workspace = true
 lsf-theme = { workspace = true, features = ["image-cdn"] }
 lsf-fmt.workspace = true
 lsf-liquid.workspace = true
+lsf-admin.workspace = true
 lsf-app.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
 serde.workspace = true

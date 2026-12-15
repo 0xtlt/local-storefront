@@ -403,7 +403,7 @@ What lsf chose where Shopify does not say, or where a local tool must differ:
   the total for `PAID`). `fulfillmentCancel` does not put the shipped units back in stock.
 - Messages Shopify does not publish are lsf's, in Shopify's form; those it does publish (in the
   reference's examples, or quoted from real answers) are word for word. For contributors, the
-  sources are in the doc comments of `crates/app/src/admin/domains/orders/`.
+  sources are in the doc comments of `crates/admin/src/domains/orders/`.
 - The `returns/*` payloads list no return line items (Shopify's examples have none, and lsf does
   not know their shape): read them through the API. `returns/update` lists the return line
   items a change removed, as its example does.

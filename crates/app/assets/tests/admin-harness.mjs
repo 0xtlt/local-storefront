@@ -11,7 +11,8 @@ export { plain, settle };
 export const ADMIN = 'http://127.0.0.1:9292';
 export const APP = 'http://localhost:3000';
 export const LAUNCH = `${APP}/app?embedded=1&host=YWRtaW4uc2hvcGlmeS5jb20vc3RvcmUvbG9jYWwtc3VwcGx5LWNv&id_token=abc&locale=fr&shop=local-supply-co.myshopify.com`;
-const appBridge = readFileSync(join(assets, 'admin', 'app-bridge.js'), 'utf8');
+const adminAssets = join(assets, '..', '..', 'admin', 'assets', 'admin');
+const appBridge = readFileSync(join(adminAssets, 'app-bridge.js'), 'utf8');
 
 // Every element of a browser can have a shadow root (`s-modal` without Polaris).
 FakeElement.prototype.attachShadow ??= function () {
@@ -330,7 +331,7 @@ export function adminConfig(overrides = {}) {
  * which plays a message of the frame.
  */
 export async function adminPage({ config = adminConfig(), fetch = async () => new Response('{}'), frame = true, path = '/admin/apps/admin-backend/app' } = {}) {
-  const { startAdmin } = await import('../admin/admin.js');
+  const { startAdmin } = await import('../../../admin/assets/admin/admin.js');
   const document = new FakeDocument();
   const el = (tag, attributes, children) => element(document, tag, attributes, children);
   const toFrame = [];

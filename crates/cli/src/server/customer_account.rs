@@ -336,7 +336,7 @@ fn admin_order_metafields(state: &ServerState, order: &str) -> Option<Metafields
         .api
         .with_default_shop(|shop| {
             shop.contains(order)
-                .then(|| lsf_app::admin::domains::content::metafields::of_owner(shop, order))
+                .then(|| lsf_admin::domains::content::metafields::of_owner(shop, order))
         })
         .flatten()
 }

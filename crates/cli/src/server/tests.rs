@@ -6989,7 +6989,7 @@ fn extension_token(
     state: &ServerState,
     session: &str,
     secret: &str,
-) -> (Reply, lsf_app::admin::auth::session_token::ExtensionClaims) {
+) -> (Reply, lsf_admin::auth::session_token::ExtensionClaims) {
     extension_token_at(state, session, secret, "purchase.checkout.block.render")
 }
 
@@ -6999,7 +6999,7 @@ fn extension_token_at(
     session: &str,
     secret: &str,
     target: &str,
-) -> (Reply, lsf_app::admin::auth::session_token::ExtensionClaims) {
+) -> (Reply, lsf_admin::auth::session_token::ExtensionClaims) {
     let reply = post(
         state,
         "/__lsf/extensions/gift-message/session-token",
@@ -7008,7 +7008,7 @@ fn extension_token_at(
     );
     assert_eq!(reply.status, 200, "{}", text(&reply));
     let token = body_json(&reply)["token"].as_str().unwrap().to_string();
-    let claims = lsf_app::admin::auth::session_token::verify_extension(
+    let claims = lsf_admin::auth::session_token::verify_extension(
         &token,
         secret,
         "00000000000000000000000000000000",
@@ -7220,7 +7220,7 @@ fn an_extension_without_api_access_cannot_query_the_storefront_api() {
 fn an_extension_session_token_is_signed_with_the_secret_lsf_has_without_one_given() {
     // The secret the Admin API signs with when none is given (lsf's own, unless the environment
     // has one), and the same without the admin part.
-    let (expected, _) = lsf_app::admin::auth::client_secret(None, Some(&fixture_app()));
+    let (expected, _) = lsf_admin::auth::client_secret(None, Some(&fixture_app()));
     let with_admin =
         checkout_server_with(fixture_app(), &[], false, None, Some(Default::default()));
     assert_eq!(with_admin.admin.as_ref().unwrap().secret, expected);
@@ -11390,7 +11390,7 @@ fn the_admin_api_serves_the_versions_it_is_told() {
         ServeOptions {
             polaris: Default::default(),
             admin: Some(super::admin::AdminSettings {
-                versions: lsf_app::admin::version::Served::parse("2026-10,2027-01").unwrap(),
+                versions: lsf_admin::version::Served::parse("2026-10,2027-01").unwrap(),
                 ..Default::default()
             }),
             live_reload: false,
@@ -12243,8 +12243,7 @@ async fn a_body_over_the_limit_is_refused_and_an_upload_takes_more() {
         .unwrap()
         .api
         .with_default_shop(|shop| {
-            lsf_app::admin::domains::app::uploads::bytes(shop, &resource)
-                .map(|blob| blob.bytes.len())
+            lsf_admin::domains::app::uploads::bytes(shop, &resource).map(|blob| blob.bytes.len())
         })
         .flatten();
     assert_eq!(stored, Some(size), "every byte is stored");
