@@ -31,6 +31,15 @@ pub struct Request {
     pub market: Option<String>,
 }
 
+/// Default host used by [`Request::get`] and [`crate::Renderer::render_path`] when the caller
+/// does not specify one.
+pub const DEFAULT_HOST: &str = "shop.local";
+
+/// Decodes a single query component (`+` as space, `%XX` percent-decoded).
+fn decode_query_component(input: &str) -> String {
+    lsf_core::urls::percent_decode(&input.replace('+', " "))
+}
+
 impl Request {
     pub fn new(host: impl Into<String>, path: impl Into<String>) -> Self {
         Request {
@@ -42,6 +51,54 @@ impl Request {
             root: String::new(),
             market: None,
         }
+    }
+
+    /// Builds a request for `host` from a path that may include a query string or fragment
+    /// (for example `"/products/shirt?variant=1"`). Any `#fragment` is discarded and the path
+    /// is percent-decoded.
+    pub fn from_path(host: impl Into<String>, path_and_query: &str) -> Self {
+        let without_fragment = path_and_query
+            .split_once('#')
+            .map_or(path_and_query, |(before, _)| before);
+        let (raw_path, raw_query) = without_fragment
+            .split_once('?')
+            .unwrap_or((without_fragment, ""));
+        let decoded_path = lsf_core::urls::percent_decode(raw_path);
+        let path = if decoded_path.is_empty() {
+            "/".to_string()
+        } else if decoded_path.starts_with('/') {
+            decoded_path
+        } else {
+            format!("/{decoded_path}")
+        };
+        let mut request = Request::new(host, path);
+        request.query = raw_query
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                (decode_query_component(key), decode_query_component(value))
+            })
+            .collect();
+        request
+    }
+
+    /// Shorthand for [`Request::from_path`] with [`DEFAULT_HOST`].
+    pub fn get(path_and_query: &str) -> Self {
+        Self::from_path(DEFAULT_HOST, path_and_query)
+    }
+
+    /// Resolves any locale or market subfolder prefix in `self.path` (such as `/fr/products/shirt`
+    /// or `/en-be/products/shirt`) against `store`, updating `locale`, `market`, `root`, and `path`.
+    pub fn for_store(mut self, store: &Store) -> Self {
+        let (language, root, rest) = store.split_locale(&self.path);
+        self.locale = language.iso_code.clone();
+        self.market = store
+            .market_of_root(&root)
+            .map(|market| market.handle.clone());
+        self.root = root;
+        self.path = rest;
+        self
     }
 
     /// The first value of a query parameter.
@@ -330,5 +387,55 @@ impl Site {
         self.session
             .customer_id
             .and_then(|id| self.store.customer_by_id(id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_path_splits_and_decodes_query() {
+        let req = Request::from_path("shop.test", "/search?q=organic+cotton&tag=caf%C3%A9&flag");
+        assert_eq!(req.host, "shop.test");
+        assert_eq!(req.path, "/search");
+        assert_eq!(req.param("q"), Some("organic cotton"));
+        assert_eq!(req.param("tag"), Some("café"));
+        assert_eq!(req.param("flag"), Some(""));
+
+        let root = Request::from_path("shop.test", "");
+        assert_eq!(root.path, "/");
+        assert!(root.query.is_empty());
+
+        let normalized = Request::get("products/shirt?variant=42");
+        assert_eq!(normalized.host, DEFAULT_HOST);
+        assert_eq!(normalized.path, "/products/shirt");
+        assert_eq!(normalized.param("variant"), Some("42"));
+
+        let decoded = Request::get("/products/organic%2Dcotton%2Dt%2Dshirt");
+        assert_eq!(decoded.path, "/products/organic-cotton-t-shirt");
+        assert!(decoded.query.is_empty());
+
+        let with_fragment = Request::get("/products/x#reviews");
+        assert_eq!(with_fragment.path, "/products/x");
+        assert!(with_fragment.query.is_empty());
+
+        let query_and_fragment = Request::get("?q=a#top");
+        assert_eq!(query_and_fragment.path, "/");
+        assert_eq!(query_and_fragment.param("q"), Some("a"));
+    }
+
+    #[test]
+    fn for_store_resolves_locale_prefix() {
+        let options = lsf_core::LoadOptions {
+            theme_locales: vec!["en".to_string(), "fr".to_string()],
+            ..Default::default()
+        };
+        let (store, _) = Store::load(&lsf_core::DataSource::Demo, &options);
+        let req = Request::from_path("shop.test", "/fr/products/shirt?view=alt").for_store(&store);
+        assert_eq!(req.locale, "fr");
+        assert_eq!(req.root, "/fr");
+        assert_eq!(req.path, "/products/shirt");
+        assert_eq!(req.param("view"), Some("alt"));
     }
 }

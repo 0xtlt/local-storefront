@@ -5921,6 +5921,15 @@ fn a_theme_folder_that_does_not_exist_says_so() {
         .expect("an error")
         .to_string();
     assert!(error.contains("does not exist"), "{error}");
+    assert!(!error.contains("--theme"), "{error}");
+    // A file instead of a directory is rejected with a library-neutral message.
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let error = Theme::open(&file, env.clone(), Revalidate::Never)
+        .err()
+        .expect("an error")
+        .to_string();
+    assert!(error.contains("not a directory"), "{error}");
+    assert!(!error.contains("--theme"), "{error}");
     // A folder that is not a theme is told apart.
     let error = Theme::open(std::env::temp_dir(), env, Revalidate::Never)
         .err()
@@ -5930,6 +5939,55 @@ fn a_theme_folder_that_does_not_exist_says_so() {
         error.contains("does not look like a Shopify theme"),
         "{error}"
     );
+}
+
+#[test]
+fn ergonomic_facade_renders_demo_and_localized_pages() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/theme");
+    let theme = Theme::from_dir(&directory).expect("fixture theme");
+    let options = theme.load_options();
+    assert!(options.theme_locales.iter().any(|locale| locale == "en"));
+    assert!(options.theme_locales.iter().any(|locale| locale == "fr"));
+    assert!(options.settings_schema.is_some());
+
+    let (store, diagnostics) = Store::load(&DataSource::Demo, &options);
+    assert!(diagnostics.is_empty(), "{diagnostics}");
+    let store = Arc::new(store);
+
+    let renderer = Renderer::new(theme);
+    let page = renderer.render_path(&store, "/products/organic-cotton-t-shirt");
+    assert_clean(&page);
+    assert_eq!(page.status, 200);
+    assert_eq!(page.template, "product");
+    assert!(page.body.contains("Organic Cotton T-Shirt"));
+
+    let french = renderer.render_path(&store, "/fr/products/organic-cotton-t-shirt");
+    assert_clean(&french);
+    assert_eq!(french.status, 200);
+    assert_eq!(french.template, "product");
+    assert_ne!(french.body, page.body);
+    assert!(
+        french.body.contains("<html lang=\"fr\">"),
+        "{}",
+        french.body
+    );
+    assert!(
+        french.body.contains("|0 article</footer>"),
+        "{}",
+        french.body
+    );
+
+    let custom = renderer.render_request(
+        &store,
+        Request::from_path("shop.test", "/products/organic-cotton-t-shirt?variant=1"),
+    );
+    assert_clean(&custom);
+    assert_eq!(custom.status, 200);
+    assert!(custom.body.contains("shop.test"));
+
+    let watching =
+        Theme::open_watching(&directory, std::time::Duration::from_secs(1)).expect("watching");
+    assert_eq!(watching.default_locale(), "en");
 }
 
 #[test]

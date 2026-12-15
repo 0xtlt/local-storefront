@@ -129,13 +129,13 @@ impl Theme {
         let root = root.as_ref();
         if !root.exists() {
             return Err(Error::Theme(format!(
-                "the theme folder {} does not exist: give `--theme` the folder of a theme (the one with layout/ and templates/)",
+                "the theme folder {} does not exist (expected a directory with layout/ and templates/)",
                 root.display()
             )));
         }
         if !root.is_dir() {
             return Err(Error::Theme(format!(
-                "{} is a file, not a folder: give `--theme` the folder of a theme (the one with layout/ and templates/)",
+                "{} is a file, not a directory (expected a theme directory with layout/ and templates/)",
                 root.display()
             )));
         }
@@ -158,6 +158,41 @@ impl Theme {
             identity: RwLock::new(None),
             app_extensions: RwLock::new(Arc::default()),
         })
+    }
+
+    /// Opens a theme directory on disk with the standard Shopify Liquid [`crate::environment`]
+    /// and [`Revalidate::Never`].
+    pub fn from_dir(root: impl AsRef<Path>) -> Result<Arc<Theme>> {
+        let env = Arc::new(crate::environment());
+        Self::open(root, env, Revalidate::Never).map(Arc::new)
+    }
+
+    /// Opens a theme directory on disk with the standard Shopify Liquid [`crate::environment`],
+    /// re-checking file modification times at most once per `interval`.
+    pub fn open_watching(
+        root: impl AsRef<Path>,
+        interval: std::time::Duration,
+    ) -> Result<Arc<Theme>> {
+        let env = Arc::new(crate::environment());
+        Self::open(root, env, Revalidate::Every(interval)).map(Arc::new)
+    }
+
+    /// The theme's `config/settings_schema.json`, if present and valid JSON.
+    pub fn settings_schema(&self) -> Option<Arc<Json>> {
+        self.json("config/settings_schema.json").ok().flatten()
+    }
+
+    /// Store [`lsf_core::LoadOptions`] derived from this theme: its locales (default first)
+    /// and its `config/settings_schema.json`.
+    pub fn load_options(&self) -> lsf_core::LoadOptions {
+        let default = self.default_locale();
+        let mut theme_locales = vec![default.clone()];
+        theme_locales.extend(
+            self.locales()
+                .into_iter()
+                .filter(|locale| *locale != default),
+        );
+        lsf_core::LoadOptions::for_theme(theme_locales, self.settings_schema())
     }
 
     /// The `src` of the script tags the storefront loads, in order: those of the shop's apps in

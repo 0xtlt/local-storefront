@@ -904,6 +904,20 @@ pub struct LoadOptions {
     pub settings_schema: Option<std::sync::Arc<Json>>,
 }
 
+impl LoadOptions {
+    /// Builds load options from a theme's locales (default first) and optional
+    /// `config/settings_schema.json`.
+    pub fn for_theme(
+        theme_locales: Vec<String>,
+        settings_schema: Option<std::sync::Arc<Json>>,
+    ) -> Self {
+        LoadOptions {
+            theme_locales,
+            settings_schema,
+        }
+    }
+}
+
 /// Loads and validates the store. The store is returned even when the data has errors (built
 /// from whatever is valid), together with the diagnostics.
 pub fn load(source: &DataSource, options: &LoadOptions) -> (Store, Diagnostics) {

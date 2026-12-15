@@ -91,6 +91,20 @@ pub fn data_with_app(
         .filter(|directory| directory.is_dir())
 }
 
+/// Formats a [`Theme::open`] error for CLI users, adding the `--theme` hint when `theme_dir` is
+/// not a directory (missing or a file) and a Git Bash path hint when applicable.
+pub(crate) fn theme_open_error(theme_dir: &Path, error: impl std::fmt::Display) -> String {
+    let mut message = if !theme_dir.is_dir() {
+        format!("{error}; give `--theme` the folder of a theme")
+    } else {
+        error.to_string()
+    };
+    if let Some(hint) = crate::paths::git_bash_hint(theme_dir).filter(|_| !theme_dir.exists()) {
+        message.push_str(&format!(". {hint}."));
+    }
+    message
+}
+
 impl App {
     /// Opens a theme with the feature previews of Shopify that `--preview` turned on: none
     /// renders it as a live store does.
@@ -101,12 +115,8 @@ impl App {
         previews: &[Preview],
     ) -> Result<App, String> {
         let env = Arc::new(lsf_theme::environment_with(previews));
-        let theme = Theme::open(theme_dir, env, revalidate).map_err(|error| {
-            match crate::paths::git_bash_hint(theme_dir).filter(|_| !theme_dir.exists()) {
-                Some(hint) => format!("{error}. {hint}."),
-                None => error.to_string(),
-            }
-        })?;
+        let theme = Theme::open(theme_dir, env, revalidate)
+            .map_err(|error| theme_open_error(theme_dir, error))?;
         let theme = Arc::new(theme);
         let source = data_source(theme_dir, data_dir)?;
         Ok(App {
@@ -181,22 +191,7 @@ impl App {
         if self._scratch.is_some() {
             return LoadOptions::default();
         }
-        let default = self.theme.default_locale();
-        let mut theme_locales = vec![default.clone()];
-        theme_locales.extend(
-            self.theme
-                .locales()
-                .into_iter()
-                .filter(|locale| *locale != default),
-        );
-        LoadOptions {
-            theme_locales,
-            settings_schema: self
-                .theme
-                .json("config/settings_schema.json")
-                .ok()
-                .flatten(),
-        }
+        self.theme.load_options()
     }
 
     pub fn load_store(&self) -> (Store, Diagnostics) {

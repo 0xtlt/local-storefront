@@ -950,7 +950,7 @@ fn check_theme(
 ) -> Result<(usize, Tally), String> {
     let env = Arc::new(lsf_theme::environment_with(previews));
     let theme = Theme::open(theme_dir, env.clone(), Revalidate::Never)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| crate::app::theme_open_error(theme_dir, error))?;
     let mut files = 0;
     let mut tally = Tally {
         json: args.format == Format::Json,
