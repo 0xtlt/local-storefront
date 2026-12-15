@@ -18,6 +18,7 @@ pub mod auth;
 pub mod checkout_bridge;
 #[doc(hidden)]
 pub mod domains;
+pub mod events;
 pub mod graphiql;
 #[doc(hidden)]
 pub mod graphql;
@@ -43,6 +44,10 @@ pub use api::{
     OpAuth, OpCause, OpContext, Preview, Reseeded, ShopView, ThrottleSetting,
 };
 pub use app_config::AdminApp;
+pub use events::{
+    AdminEvent, EventCause, EventDelta, EventFilter, EventLog, EventOptions, EventPage,
+    SubscriptionId,
+};
 pub use outbox::Channel as OutboxChannel;
 pub use runtime::{AdminClock, AdminRuntime};
 pub use version::{ApiVersion, Served};

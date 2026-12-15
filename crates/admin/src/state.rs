@@ -8,7 +8,7 @@
 pub mod seed;
 pub mod value;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDate, SubsecRound, Utc};
@@ -102,6 +102,9 @@ pub struct Event {
     /// record is gone by the time the webhook is built. For another topic, the record before the
     /// change, when the payload says what changed ([`ShopState::emit_with`]).
     pub snapshot: Option<Record>,
+    /// Extra structured payload carried on non-record events such as `flow/trigger_received` and
+    /// `customers/redact` ([`ShopState::emit_payload`]).
+    pub payload: Option<Value>,
 }
 
 /// The clock of a shop.
@@ -1022,6 +1025,7 @@ impl ShopState {
             at: self.now(),
             id: self.ids.next_id(),
             snapshot,
+            payload: None,
         };
         self.events.push(event);
         &self.events[self.events.len() - 1]
@@ -1038,6 +1042,16 @@ impl ShopState {
         self.emit(topic, gid);
         let last = self.events.len() - 1;
         self.events[last].snapshot = Some(snapshot);
+        &self.events[last]
+    }
+
+    /// Records a non-record or trigger event carrying a structured JSON `payload` (for example
+    /// `flow/trigger_received` or `customers/redact`).
+    pub fn emit_payload(&mut self, topic: &str, gid: &str, payload: Value) -> &Event {
+        self.emit(topic, gid);
+        let last = self.events.len() - 1;
+        self.events[last].snapshot = None;
+        self.events[last].payload = Some(payload);
         &self.events[last]
     }
 
@@ -1074,6 +1088,9 @@ impl ShopState {
                     let first = &mut merged[index];
                     if !self.records.contains_key(&event.gid) || first.snapshot.is_none() {
                         first.snapshot = event.snapshot.or(first.snapshot.take());
+                    }
+                    if first.payload.is_none() {
+                        first.payload = event.payload;
                     }
                 }
                 None => {
@@ -1160,6 +1177,49 @@ impl ShopState {
         if journal.starts.is_empty() {
             self.journal = None;
         }
+    }
+
+    /// Returns the pre-savepoint state for each key in `gids` that was added, modified, retyped,
+    /// or removed since `savepoint` was opened: `None` if the record did not exist before
+    /// `savepoint`, or `Some(record)` with its state immediately before the first write.
+    ///
+    /// Keys in `gids` that were not written since `savepoint` are absent from the returned map.
+    pub fn before_savepoint_for(
+        &self,
+        savepoint: Savepoint,
+        gids: &HashSet<&str>,
+    ) -> HashMap<String, Option<Record>> {
+        let mut before = HashMap::new();
+        if gids.is_empty() {
+            return before;
+        }
+        let Some(journal) = &self.journal else {
+            return before;
+        };
+        let steps = journal.steps.get(savepoint.steps..).unwrap_or_default();
+        for step in steps {
+            match step {
+                Undo::Added { key } if gids.contains(key.as_str()) => {
+                    before.entry(key.clone()).or_insert(None);
+                }
+                Undo::Changed { key, before: entry }
+                | Undo::Retyped {
+                    key, before: entry, ..
+                }
+                | Undo::Removed { key, entry, .. }
+                    if gids.contains(key.as_str()) =>
+                {
+                    before
+                        .entry(key.clone())
+                        .or_insert_with(|| Some(entry.record.clone()));
+                }
+                _ => {}
+            }
+            if before.len() == gids.len() {
+                break;
+            }
+        }
+        before
     }
 
     /// Puts the shop back as it was when `savepoint` was opened (see [`ShopState::savepoint`]),

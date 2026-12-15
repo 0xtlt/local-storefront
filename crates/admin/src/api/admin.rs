@@ -1,7 +1,7 @@
 //! [`AdminApi`]: the shops, the tokens, the webhooks and the throttle of a server, and the one
 //! function that answers their HTTP requests.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use indexmap::IndexMap;
@@ -23,16 +23,21 @@ use crate::auth::tokens::{AccessMode, Grant, GrantSource, Revocation, TokenError
 use crate::domains::app::pricing::Pricing;
 use crate::domains::platform::{self, access::AuthEffect};
 use crate::domains::{app as app_domain, orders};
+use crate::events::{
+    AdminEvent, CascadeError, EventCause, EventDelta, EventFilter, EventLog, EventOptions,
+    EventPage, PendingEvent, PreparedDeliveries, SubscriptionId,
+};
 use crate::graphql::{self, Bucket, Request};
 use crate::resolve::ShopResolver;
 use crate::runtime::{AdminClock, AdminRuntime};
-use crate::state::{self, Clock, Event, ShopState, Shops};
+use crate::state::{self, Clock, Event, Record, Savepoint, ShopState, Shops};
 use crate::throttle::{self, Plan, Throttle};
 use crate::version::{self, AdminPath, ApiVersion, Resolution, Served};
 #[cfg(feature = "network")]
 use crate::webhooks::WebhookDispatcher;
+use crate::webhooks::events::PreparedAppEvent;
 use crate::webhooks::{
-    AppUrls, DeliveryOptions, IdGen, Settings, TriggerError, TriggerRequest, Webhooks,
+    AppUrls, DeliveryOptions, IdGen, Settings, Trigger, TriggerError, TriggerRequest, Webhooks,
 };
 
 /// The answer to a request without a valid access token: Shopify's, word for word.
@@ -111,6 +116,9 @@ pub struct AdminOptions {
     /// server on loopback; embedders can set `false` to expose only standard Shopify protocol
     /// endpoints.
     pub control_routes: bool,
+    /// Post-commit event log ring-buffer capacity and cascade guard limits
+    /// (defaults: max depth 8, max cascade events 256, log capacity 10_000).
+    pub events: EventOptions,
 }
 
 impl Default for AdminOptions {
@@ -126,6 +134,7 @@ impl Default for AdminOptions {
             clock: None,
             runtime: None,
             control_routes: true,
+            events: EventOptions::default(),
         }
     }
 }
@@ -200,7 +209,9 @@ pub struct AdminApi {
     /// declared then (sorted): what [`AdminApi::app_scopes_changed`] compares with.
     app_config_seen: Mutex<AppConfigSeen>,
     tokens: Mutex<Tokens>,
-    webhooks: Webhooks,
+    webhooks: Arc<Webhooks>,
+    /// Bounded post-commit event log, cascade guard, FIFO dispatch queue, and subscriber registry.
+    events: EventLog,
     throttle: Throttle,
     auth: AppAuth,
     app: Option<AdminApp>,
@@ -329,6 +340,7 @@ impl AdminApi {
             clock,
             runtime,
             control_routes,
+            events: event_options,
         } = options;
         let runtime = runtime.unwrap_or_else(AdminRuntime::shared);
         let explicit_clock = clock.is_some();
@@ -377,14 +389,17 @@ impl AdminApi {
             ),
         };
         // A relative date of a filter counts from the event, by the shop's clock.
-        let webhooks = webhooks.with_filter(Arc::new(|filter: &str, payload: &Value, now| {
-            crate::search::filter::webhook_filter_matches(
-                filter,
-                payload,
-                &crate::search::Options::utc(now),
-            )
-            .map_err(|error| error.to_string())
-        }));
+        let webhooks = Arc::new(webhooks.with_filter(Arc::new(
+            |filter: &str, payload: &Value, now| {
+                crate::search::filter::webhook_filter_matches(
+                    filter,
+                    payload,
+                    &crate::search::Options::utc(now),
+                )
+                .map_err(|error| error.to_string())
+            },
+        )));
+        let events = EventLog::new(event_options);
         let mut seed = Shops::new(store, app.as_ref());
         seed.amend(|state| attach_shop_runtime(state, &clock, &ids, explicit_clock));
         let default = seed.default_shop().cloned().unwrap_or_else(|| {
@@ -420,6 +435,7 @@ impl AdminApi {
             app_config_seen: Mutex::new(app_config_seen(app.as_ref())),
             tokens: Mutex::new(tokens),
             webhooks,
+            events,
             throttle,
             auth,
             app,
@@ -461,6 +477,32 @@ impl AdminApi {
     /// routes.
     pub fn control_routes(&self) -> bool {
         self.control_routes
+    }
+
+    /// Registers a post-commit subscriber invoked in strictly increasing `seq` order for every
+    /// committed [`AdminEvent`].
+    ///
+    /// Subscribers are always invoked after the shop lock has been released, so re-entrant calls
+    /// to [`AdminApi::view`], [`AdminApi::execute`], [`AdminApi::subscribe`], and
+    /// [`AdminApi::unsubscribe`] never deadlock.
+    pub fn subscribe(
+        &self,
+        handler: impl Fn(&AdminEvent) + Send + Sync + 'static,
+    ) -> SubscriptionId {
+        self.events.subscribe(handler)
+    }
+
+    /// Unregisters a previously registered post-commit event subscriber.
+    ///
+    /// Returns `true` if `id` was active and removed, `false` otherwise.
+    pub fn unsubscribe(&self, id: SubscriptionId) -> bool {
+        self.events.unsubscribe(id)
+    }
+
+    /// Returns committed events with `seq > since_seq` matching `filter` from the bounded
+    /// post-commit event log.
+    pub fn events_since(&self, since_seq: u64, filter: &EventFilter) -> EventPage {
+        self.events.events_since(since_seq, filter)
     }
 
     /// Returns a read-only [`ShopView`] facade over `shop` (`None` targets the default shop).
@@ -818,7 +860,7 @@ impl AdminApi {
     /// Serves these versions of the Admin API (`--admin-versions`), for requests and for the
     /// payloads of webhooks: [`version::DEFAULT`] alone otherwise.
     pub fn with_versions(mut self, versions: Served) -> AdminApi {
-        self.webhooks = self.webhooks.with_versions(versions.clone());
+        self.webhooks.set_versions(versions.clone());
         self.versions = versions;
         self
     }
@@ -998,50 +1040,61 @@ impl AdminApi {
         change: impl FnOnce(&mut ShopState) -> T,
     ) -> Option<T> {
         let shop = self.shop(domain)?;
-        let mut live = lock(&shop);
-        self.prepare_events(&live.state);
-        let before = (live.state.revision(), live.state.clock());
-        let start = live.state.event_count();
-        // A panic in the change or in what follows it puts the shop back as it was before
-        // (`ShopState::unwinding`), then goes on as the panic it is.
-        let result = live
-            .state
-            .unwinding(|state| {
-                let result = change(state);
-                crate::domains::segments::follow(state, start, &|topic| {
+        let (result, committed) = {
+            let mut live = lock(&shop);
+            self.prepare_events(&live.state);
+            let before = (live.state.revision(), live.state.clock());
+            let start = live.state.event_count();
+            let savepoint = live.state.savepoint();
+            // A panic in the change or in what follows it puts the shop back as it was before
+            // (`ShopState::rollback_unwound`), then goes on as the panic it is.
+            let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let result = change(&mut live.state);
+                crate::domains::segments::follow(&mut live.state, start, &|topic| {
                     self.webhooks.subscribes(domain, topic)
                 });
                 result
-            })
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        self.count_change(&live, before);
-        let events = live.state.take_events();
-        if !events.is_empty() {
-            live.changed = true;
-            self.emit(&mut live.state, &events);
-        }
+            })) {
+                Ok(result) => result,
+                Err(panic) => {
+                    live.state.rollback_unwound(savepoint);
+                    std::panic::resume_unwind(panic);
+                }
+            };
+            let raw_events = live.state.take_events();
+            let committed = self
+                .commit_shop_events(&mut live, savepoint, before, raw_events, None)
+                .expect("root commit cannot exceed cascade limits");
+            (result, committed)
+        };
+        self.drain_events(&committed);
         Some(result)
     }
 
     /// Does what the shop's clock passed since the last time (`domains::tick`), while the shop
-    /// is locked, and triggers the `customers/redact` of the data erasures it processed, at the
-    /// shop's time (a compliance topic: triggered, not emitted). The other events it emitted
-    /// are the caller's to take and deliver, with its own.
+    /// is locked, and records `customers/redact` events for any processed data erasures so they
+    /// are committed to the event log and triggered post-commit after the shop lock is released.
     pub(super) fn tick(&self, state: &mut ShopState) -> crate::domains::Ticked {
         let ticked = crate::domains::tick(state);
-        let lookup = samples::ShopLookup(state);
-        for customer in &ticked.erased {
-            if let Some(payload) =
-                crate::webhooks::payload::payload("customers/redact", customer, &lookup)
-            {
-                self.webhooks.trigger(&crate::webhooks::Trigger {
-                    topic: "customers/redact",
-                    shop: state.domain(),
-                    payload: &payload,
-                    address: None,
-                    at: state.now(),
-                });
-            }
+        let redact_events: Vec<(String, Value)> = {
+            let lookup = samples::ShopLookup(state);
+            ticked
+                .erased
+                .iter()
+                .filter_map(|customer| {
+                    let payload =
+                        crate::webhooks::payload::payload("customers/redact", customer, &lookup)?;
+                    let gid = customer
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    Some((gid, payload))
+                })
+                .collect()
+        };
+        for (gid, payload) in redact_events {
+            state.emit_payload("customers/redact", &gid, payload);
         }
         ticked
     }
@@ -1390,38 +1443,151 @@ impl AdminApi {
     /// Tells the webhooks the shops the app was installed on again, as `tokens` has them: the
     /// subscriptions of `shopify.app.toml` deliver for them again. Called with the tokens locked,
     /// which come before the registry of the webhooks.
-    fn note_installs(&self, tokens: &Tokens) {
+    ///
+    /// Returns the domains of newly reinstalled shops so [`AdminApi::finish_reinstalls`] can
+    /// restore shop records and fan out post-commit events after releasing the tokens lock.
+    fn note_installs(&self, tokens: &Tokens) -> Vec<String> {
         let mut installed = Vec::new();
-        {
-            let mut registry = self.webhooks.registry();
-            for shop in registry.uninstalled_shops() {
-                if tokens
-                    .installed_scopes(&shop, &self.auth.client_id)
-                    .is_some()
-                {
-                    registry.set_installed(&shop, true);
-                    installed.push(shop);
-                }
+        let mut registry = self.webhooks.registry();
+        for shop in registry.uninstalled_shops() {
+            if tokens
+                .installed_scopes(&shop, &self.auth.client_id)
+                .is_some()
+            {
+                registry.set_installed(&shop, true);
+                installed.push(shop);
             }
         }
+        installed
+    }
+
+    /// Restores shop definitions removed on uninstall and notifies listeners after the tokens lock
+    /// has been released, so post-commit event subscribers never run while `tokens` is locked.
+    fn finish_reinstalls(&self, installed: &[String]) {
         for shop in installed {
             // The metafield definitions the uninstall deleted come back, under new ids.
             let restored = self
-                .change_shop(&shop, app_domain::reinstall)
+                .change_shop(shop, app_domain::reinstall)
                 .unwrap_or_default();
-            self.notice_installation(&shop, true, restored);
+            self.notice_installation(shop, true, restored);
         }
     }
 
-    /// Delivers the webhooks of events of a shop, and the app's Events.
-    fn emit(&self, state: &mut ShopState, events: &[Event]) {
+    /// Pre-builds webhook and Shopify App Event payloads under the shop lock, atomically commits
+    /// raw events into the post-commit [`EventLog`] and its FIFO dispatch queue in exact `seq`
+    /// order, updates app event snapshots, and increments [`StoreSync`].
+    ///
+    /// When `cause` is `Some(_)`, enforces `EventOptions::max_cascade_events` on the reactive
+    /// causal chain; on overflow, rolls back `live.state` via `savepoint` without mutating
+    /// `StoreSync`, `event_snapshots`, or the event log and returns
+    /// [`ExecuteError::CascadeEventsExceeded`]. Root operations (`cause == None`) are uncapped and
+    /// do not consume a chain's cascade budget.
+    fn commit_shop_events(
+        &self,
+        live: &mut LiveShop,
+        savepoint: Savepoint,
+        before_state: (u64, Clock),
+        raw_events: Vec<Event>,
+        cause: Option<&EventCause>,
+    ) -> Result<Vec<AdminEvent>, ExecuteError> {
+        if raw_events.is_empty() {
+            live.state.release(savepoint);
+            self.count_change(live, before_state);
+            return Ok(Vec::new());
+        }
+        let gids: HashSet<&str> = raw_events
+            .iter()
+            .filter(|event| event.payload.is_none())
+            .map(|event| event.gid.as_str())
+            .collect();
+        let before_map = live.state.before_savepoint_for(savepoint, &gids);
+        // Pre-build webhook and Shopify App Event payloads from the post-mutation shop snapshot
+        // while holding the shop lock; snapshot updates are staged locally so a rolled-back
+        // cascade overflow never mutates `self.event_snapshots`.
+        let mut staged_app_snapshots: HashMap<String, Option<Value>> = HashMap::new();
+        let pending: Vec<PendingEvent> = raw_events
+            .iter()
+            .map(|event| {
+                let webhooks = if event.topic == "customers/redact"
+                    && let Some(payload) = &event.payload
+                {
+                    self.webhooks.prepare_trigger_with_id(
+                        &Trigger {
+                            topic: "customers/redact",
+                            shop: &event.shop,
+                            payload,
+                            address: None,
+                            at: event.at,
+                        },
+                        &event.id,
+                    )
+                } else {
+                    let lookup = ShopLookup(&live.state);
+                    self.webhooks.prepare_emit(event, &lookup)
+                };
+                let app_events =
+                    self.prepare_app_events(&mut live.state, event, &mut staged_app_snapshots);
+                PendingEvent {
+                    id: event.id.clone(),
+                    shop: event.shop.clone(),
+                    topic: event.topic.clone(),
+                    gid: event.gid.clone(),
+                    at: event.at,
+                    delta: build_event_delta(event, &before_map, &live.state),
+                    deliveries: PreparedDeliveries {
+                        webhooks,
+                        app_events,
+                    },
+                }
+            })
+            .collect();
+        let track_cascade = cause.is_some();
+        let resolved_cause = cause
+            .cloned()
+            .unwrap_or_else(|| EventCause::root(self.ids.next_id()));
+        let committed = match self
+            .events
+            .try_commit(pending, resolved_cause, track_cascade)
         {
-            let lookup = ShopLookup(state);
-            for event in events {
-                self.webhooks.emit(event, &lookup);
+            Ok(committed) => committed,
+            Err(CascadeError::DepthExceeded { depth, limit }) => {
+                live.state.rollback(savepoint);
+                return Err(ExecuteError::CascadeDepthExceeded { depth, limit });
+            }
+            Err(CascadeError::EventsExceeded { count, limit }) => {
+                live.state.rollback(savepoint);
+                return Err(ExecuteError::CascadeEventsExceeded { count, limit });
+            }
+        };
+        if !staged_app_snapshots.is_empty() {
+            let mut snapshots = lock(&self.event_snapshots);
+            let shop = snapshots
+                .entry(live.state.domain().to_string())
+                .or_default();
+            for (gid, after) in staged_app_snapshots {
+                match after {
+                    Some(after) => {
+                        shop.insert(gid, after);
+                    }
+                    None => {
+                        shop.remove(&gid);
+                    }
+                }
             }
         }
-        self.emit_app_events(state, events);
+        live.state.release(savepoint);
+        self.count_change(live, before_state);
+        live.changed = true;
+        Ok(committed)
+    }
+
+    /// Drains queued committed events and their prepared webhooks in strictly increasing `seq`
+    /// order after releasing any shop lock and settling pending auth effects.
+    fn drain_events(&self, committed: &[AdminEvent]) {
+        if committed.is_empty() {
+            return;
+        }
+        self.events.drain_dispatch_queue(&self.webhooks);
     }
 
     /// The `[[events.subscription]]` of the app lsf delivers.
@@ -1448,85 +1614,89 @@ impl AdminApi {
         }
     }
 
-    /// The app's Events of what a change of the shop emitted: for each product created, updated
-    /// or deleted, an Event per entity that changed and subscription that wants it, its `query`
-    /// run on the shop as the change left it ([`crate::webhooks::events`]).
-    fn emit_app_events(&self, state: &mut ShopState, events: &[Event]) {
+    /// Builds owned Shopify App Event payloads (`[[events.subscription]]`) for a single pending
+    /// shop event while holding the shop lock, staging updated product snapshots in
+    /// `staged_snapshots` for application only after the event batch commits.
+    fn prepare_app_events(
+        &self,
+        state: &mut ShopState,
+        event: &Event,
+        staged_snapshots: &mut HashMap<String, Option<Value>>,
+    ) -> Vec<PreparedAppEvent> {
         use crate::webhooks::events;
         let subscriptions = self.event_subscriptions();
         if subscriptions.is_empty() {
-            return;
+            return Vec::new();
         }
+        let Some((topic, action)) = events::topic_action(&event.topic) else {
+            return Vec::new();
+        };
         let installed = self.webhooks.installed(state.domain());
-        for event in events {
-            let Some((topic, action)) = events::topic_action(&event.topic) else {
-                continue;
-            };
-            let after = if action == "delete" {
-                None
-            } else {
-                events::snapshot(state, &event.gid)
-            };
-            let before = {
-                let mut snapshots = lock(&self.event_snapshots);
-                let shop = snapshots.entry(state.domain().to_string()).or_default();
-                match &after {
-                    Some(after) => shop.insert(event.gid.clone(), after.clone()),
-                    None => shop.remove(&event.gid),
+        let after = if action == "delete" {
+            None
+        } else {
+            events::snapshot(state, &event.gid)
+        };
+        let before = match staged_snapshots.get(&event.gid) {
+            Some(previous) => previous.clone(),
+            None => lock(&self.event_snapshots)
+                .get(state.domain())
+                .and_then(|shop| shop.get(&event.gid))
+                .cloned(),
+        };
+        staged_snapshots.insert(event.gid.clone(), after.clone());
+        if !installed {
+            return Vec::new();
+        }
+        let mut prepared = Vec::new();
+        for change in events::changes(&event.gid, before.as_ref(), after.as_ref()) {
+            for subscription in &subscriptions {
+                if subscription.topic != topic || !events::wanted(subscription, action, &change) {
+                    continue;
                 }
-            };
-            if !installed {
-                continue;
-            }
-            for change in events::changes(&event.gid, before.as_ref(), after.as_ref()) {
-                for subscription in &subscriptions {
-                    if subscription.topic != topic || !events::wanted(subscription, action, &change)
-                    {
-                        continue;
-                    }
-                    let version = self
-                        .app
-                        .as_ref()
-                        .and_then(|app| app.config.events_api_version.as_deref())
-                        .and_then(crate::version::ApiVersion::get)
-                        .filter(|version| self.versions.serves(*version))
-                        .unwrap_or_else(|| self.versions.primary());
-                    let data = subscription
-                        .query
-                        .as_deref()
-                        .map(|query| self.event_query(state, version, query, &change.variables));
-                    let filtered_out = match (&subscription.query_filter, &data) {
-                        (Some(filter), Some((data, _))) => {
-                            match crate::search::filter::webhook_filter_matches(
-                                filter,
-                                data,
-                                &crate::search::Options::utc(event.at),
-                            ) {
-                                Ok(true) => None,
-                                Ok(false) => Some(format!(
-                                    "the query_filter `{filter}` does not match what the query answers"
-                                )),
-                                Err(error) => Some(format!(
-                                    "the query_filter `{filter}` cannot be evaluated ({error})"
-                                )),
-                            }
+                let version = self
+                    .app
+                    .as_ref()
+                    .and_then(|app| app.config.events_api_version.as_deref())
+                    .and_then(crate::version::ApiVersion::get)
+                    .filter(|version| self.versions.serves(*version))
+                    .unwrap_or_else(|| self.versions.primary());
+                let data = subscription
+                    .query
+                    .as_deref()
+                    .map(|query| self.event_query(state, version, query, &change.variables));
+                let filtered_out = match (&subscription.query_filter, &data) {
+                    (Some(filter), Some((data, _))) => {
+                        match crate::search::filter::webhook_filter_matches(
+                            filter,
+                            data,
+                            &crate::search::Options::utc(event.at),
+                        ) {
+                            Ok(true) => None,
+                            Ok(false) => Some(format!(
+                                "the query_filter `{filter}` does not match what the query answers"
+                            )),
+                            Err(error) => Some(format!(
+                                "the query_filter `{filter}` cannot be evaluated ({error})"
+                            )),
                         }
-                        _ => None,
-                    };
-                    let body = events::body(subscription, action, &change, data);
-                    self.webhooks.send_event(events::Outgoing {
-                        subscription,
-                        action,
-                        shop: state.domain(),
-                        api_version: version.name(),
-                        resource: &event.gid,
-                        at: event.at,
-                        body,
-                        filtered_out,
-                    });
-                }
+                    }
+                    _ => None,
+                };
+                let body = events::body(subscription, action, &change, data);
+                prepared.push(PreparedAppEvent {
+                    subscription: (*subscription).clone(),
+                    action: action.to_string(),
+                    shop: state.domain().to_string(),
+                    api_version: version.name().to_string(),
+                    resource: event.gid.clone(),
+                    at: event.at,
+                    body,
+                    filtered_out,
+                });
             }
         }
+        prepared
     }
 
     /// What the `query` of an Event answers with `variables`, run with the app's scopes: its
@@ -1648,7 +1818,7 @@ impl AdminApi {
                 shops: &names,
                 now: self.clock.now(),
             };
-            let (response, installed) = {
+            let (response, reinstalled, installed) = {
                 let mut tokens = lock(&self.tokens);
                 let installed_before = |tokens: &Tokens| -> Vec<(String, Option<Vec<String>>)> {
                     self.all_shops()
@@ -1664,7 +1834,7 @@ impl AdminApi {
                 let before = installed_before(&tokens);
                 let response = oauth::handle(request, &cx, &mut tokens);
                 // An authorization or a token exchange installs the app where it was not.
-                self.note_installs(&tokens);
+                let reinstalled = self.note_installs(&tokens);
                 // The shops whose installation a grant changed: the scopes before, and now.
                 let installed: Vec<(String, Option<Vec<String>>, Vec<String>)> = before
                     .into_iter()
@@ -1675,8 +1845,9 @@ impl AdminApi {
                         (before.as_ref() != Some(&now)).then_some((domain, before, now))
                     })
                     .collect();
-                (response, installed)
+                (response, reinstalled, installed)
             };
+            self.finish_reinstalls(&reinstalled);
             // The installation lists the scopes the grant left it, and `app/scopes_update` says
             // they changed, as `POST /__lsf/admin/install` does.
             for (domain, before, now) in installed {
@@ -1863,6 +2034,18 @@ impl AdminApi {
                     version,
                 );
             }
+            Err(
+                error @ (ExecuteError::CascadeDepthExceeded { .. }
+                | ExecuteError::CascadeEventsExceeded { .. }),
+            ) => {
+                return self.api_headers(
+                    HttpResponse::json(
+                        429,
+                        &json!({ "errors": [{ "message": error.to_string() }] }),
+                    ),
+                    version,
+                );
+            }
         };
         if let Some(grant) = &executed.grant {
             super::audit::record(
@@ -1891,6 +2074,18 @@ impl AdminApi {
         let version = ctx.version.unwrap_or_else(|| self.versions.primary());
         if !self.versions.serves(version) {
             return Err(ExecuteError::UnsupportedVersion(version));
+        }
+        if let Some(cause) = &ctx.cause {
+            self.events
+                .check_entry(cause)
+                .map_err(|error| match error {
+                    CascadeError::DepthExceeded { depth, limit } => {
+                        ExecuteError::CascadeDepthExceeded { depth, limit }
+                    }
+                    CascadeError::EventsExceeded { count, limit } => {
+                        ExecuteError::CascadeEventsExceeded { count, limit }
+                    }
+                })?;
         }
         if !allow_mutation && let Ok(parsed) = crate::graphql::parse::parse(&query.query) {
             let ops: Vec<_> = parsed.operations().collect();
@@ -2018,6 +2213,7 @@ impl AdminApi {
             });
         let key = throttle::key(&domain, client_id);
         let before = (live.state.revision(), live.state.clock());
+        let savepoint = allow_mutation.then(|| live.state.savepoint());
         if allow_mutation {
             self.prepare_events(&live.state);
             // What the shop's clock passed since the last request (a payment schedule that came
@@ -2048,25 +2244,26 @@ impl AdminApi {
             graphql::add_cost_fields(version.schema(), query, &mut response);
         }
         response.extensions.extend(resolver.extensions());
-        let effects = if allow_mutation {
-            self.count_change(&live, before);
-            let events = live.state.take_events();
-            let effects = platform::access::effects(&events);
+        let (effects, committed) = if allow_mutation {
+            let savepoint = savepoint.expect("savepoint opened for mutation");
+            let raw_events = live.state.take_events();
+            let effects = platform::access::effects(&raw_events);
+            let committed = self.commit_shop_events(
+                &mut live,
+                savepoint,
+                before,
+                raw_events,
+                ctx.cause.as_ref(),
+            )?;
             if !effects.is_empty() {
                 // Applied to the tokens once the shop is unlocked: no request runs on the shop
                 // until they are.
                 live.auth_generation += 1;
                 live.auth_pending += 1;
             }
-            if !events.is_empty() {
-                live.changed = true;
-                // Built now from the shop as the request left it, queued for the worker: nothing
-                // waits on the backend while the shop is locked.
-                self.emit(&mut live.state, &events);
-            }
-            effects
+            (effects, committed)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let app = if capture_audit {
             live.state.all("App").next().map(|app| {
@@ -2083,7 +2280,8 @@ impl AdminApi {
         };
         drop(live);
         // What the request changed of the tokens, now that the shop is unlocked (the tokens
-        // come first in the order of the locks), before the backend hears the answer.
+        // come first in the order of the locks), before subscribers run and before the caller
+        // hears the answer.
         if !effects.is_empty() {
             #[cfg(test)]
             self.hook(Hook::Unlocked);
@@ -2092,11 +2290,13 @@ impl AdminApi {
             live.auth_pending -= 1;
             live.auth_generation += 1;
         }
+        self.drain_events(&committed);
         let elapsed = started.elapsed();
         let body = response.to_json();
         Ok(ExecutedOperation {
             response: ExecuteResponse {
                 body,
+                events: committed,
                 api_version: version,
             },
             grant,
@@ -2303,6 +2503,7 @@ impl AdminApi {
                 let shops = self.reset();
                 HttpResponse::json(200, &json!({"ok": true, "shops": shops}))
             }
+            ("GET", "/__lsf/admin/events") => self.control_events(request),
             ("POST", "/__lsf/admin/shops") => {
                 let body: ShopBody = match body_of(request) {
                     Ok(body) => body,
@@ -2329,12 +2530,56 @@ impl AdminApi {
             (
                 _,
                 "/__lsf/admin"
+                | "/__lsf/admin/events"
                 | "/__lsf/admin/shops"
                 | "/__lsf/admin/uninstall"
                 | "/__lsf/admin/install",
             ) => HttpResponse::not_allowed(&method),
             _ => HttpResponse::error(404, format!("no control endpoint at {path}")),
         }
+    }
+
+    /// `GET /__lsf/admin/events?since=<seq>&shop=<domain>&topic=<topic>&limit=<n>`.
+    fn control_events(&self, request: &HttpRequest) -> HttpResponse {
+        let since = match request.query_param("since") {
+            None => 0,
+            Some(raw) => match raw.trim().parse::<u64>() {
+                Ok(value) => value,
+                Err(_) => {
+                    return HttpResponse::error(
+                        400,
+                        format!("`since` must be a non-negative integer: {raw}"),
+                    );
+                }
+            },
+        };
+        let limit = match request.query_param("limit") {
+            None => None,
+            Some(raw) => match raw.trim().parse::<usize>() {
+                Ok(value) => Some(value),
+                Err(_) => {
+                    return HttpResponse::error(
+                        400,
+                        format!("`limit` must be a non-negative integer: {raw}"),
+                    );
+                }
+            },
+        };
+        let shop = request
+            .query_param("shop")
+            .map(str::trim)
+            .filter(|shop| !shop.is_empty())
+            .map(oauth::normalize_shop);
+        let topic = request
+            .query_param("topic")
+            .map(str::trim)
+            .filter(|topic| !topic.is_empty())
+            .map(str::to_string);
+        let page = self.events_since(since, &EventFilter { shop, topic, limit });
+        HttpResponse::json(
+            200,
+            &serde_json::to_value(&page).unwrap_or_else(|_| json!({})),
+        )
     }
 
     /// `GET /__lsf/admin`.
@@ -2610,15 +2855,16 @@ impl AdminApi {
         if let Some(bad) = scopes.iter().find(|scope| !scopes::is_scope_name(scope)) {
             return HttpResponse::error(422, format!("`{bad}` is not an access scope"));
         }
-        let (token, before) = {
+        let (token, before, reinstalled) = {
             let mut tokens = lock(&self.tokens);
             let before = tokens
                 .installed_scopes(&domain, &self.auth.client_id)
                 .map(<[String]>::to_vec);
             let token = tokens.install(&domain, &self.auth.client_id, &scopes, self.clock.now());
-            self.note_installs(&tokens);
-            (token, before)
+            let reinstalled = self.note_installs(&tokens);
+            (token, before, reinstalled)
         };
+        self.finish_reinstalls(&reinstalled);
         let changed = self.record_scopes(&domain, &scopes, before.as_deref());
         HttpResponse::json(
             200,
@@ -2635,6 +2881,7 @@ impl AdminApi {
             .iter()
             .map(|scope| json!({"handle": scope}))
             .collect();
+        let mut committed = Vec::new();
         if let Some(shop) = self.shop(domain) {
             let mut live = lock(&shop);
             // The tokens carry the scopes installed now.
@@ -2645,24 +2892,56 @@ impl AdminApi {
                 .next()
                 .map(str::to_string);
             if let Some(installation) = installation {
+                let before_state = (live.state.revision(), live.state.clock());
+                let savepoint = live.state.savepoint();
                 let previous = live.state.get(&installation).cloned();
                 if let Some(record) = live.state.get_mut(&installation) {
                     record.insert("accessScopes".into(), Value::Array(handles));
                 }
                 if changed {
                     live.state.emit("app/scopes_update", &installation);
-                    let mut events = live.state.take_events();
+                    let mut raw_events = live.state.take_events();
                     // The payload reads the scopes before the change from the event's snapshot.
-                    if let Some(event) = events.last_mut() {
+                    if let Some(event) = raw_events.last_mut() {
                         event.snapshot = previous;
                     }
-                    live.changed = true;
-                    self.emit(&mut live.state, &events);
+                    committed = self
+                        .commit_shop_events(&mut live, savepoint, before_state, raw_events, None)
+                        .expect("root commit cannot exceed cascade limits");
+                } else {
+                    live.state.release(savepoint);
                 }
             }
         }
+        self.drain_events(&committed);
         changed
     }
+}
+
+/// Builds a structured [`EventDelta`] for a committed raw [`Event`] from the pre-savepoint map
+/// and post-mutation shop state.
+fn build_event_delta(
+    event: &Event,
+    before_map: &HashMap<String, Option<Record>>,
+    state: &ShopState,
+) -> EventDelta {
+    if let Some(payload) = &event.payload {
+        return EventDelta::with_payload(payload.clone());
+    }
+    let gone = event.topic.ends_with("/delete") || event.topic == "inventory_levels/disconnect";
+    let after = (!gone).then(|| state.get(&event.gid).cloned()).flatten();
+    let before = match before_map.get(&event.gid) {
+        Some(recorded) => recorded.clone(),
+        None if gone => event.snapshot.clone(),
+        None if after.is_some() => event.snapshot.clone().or_else(|| after.clone()),
+        None => None,
+    };
+    let after = if !gone && after.is_none() {
+        event.snapshot.clone()
+    } else {
+        after
+    };
+    EventDelta::from_records(before, after, None)
 }
 
 /// Attaches an [`AdminApi`]'s clock and ID generator to a shop state.

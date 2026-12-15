@@ -21,6 +21,10 @@ mod tests;
 
 use std::collections::HashMap;
 
+pub use crate::events::{
+    AdminEvent, EventCause, EventDelta, EventFilter, EventLog, EventOptions, EventPage,
+    SubscriptionId,
+};
 pub use crate::runtime::{AdminClock, AdminRuntime};
 pub use crate::webhooks::IdGen;
 #[cfg(feature = "network")]

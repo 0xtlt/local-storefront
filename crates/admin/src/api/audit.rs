@@ -107,6 +107,7 @@ pub(super) fn record(
         at: now,
         id: api.next_id(),
         snapshot: Some(snapshot),
+        payload: None,
     };
     api.webhooks().emit(&event, &Records::default());
 }

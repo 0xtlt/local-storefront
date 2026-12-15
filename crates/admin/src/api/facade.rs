@@ -1,53 +1,20 @@
 //! Unstable in-process Rust facade over [`AdminApi`]: unified GraphQL execution
-//! ([`OpContext`], [`OpAuth`], [`OpCause`], [`ExecuteResponse`], [`ExecuteError`]) and a
+//! ([`OpContext`], [`OpAuth`], [`EventCause`], [`ExecuteResponse`], [`ExecuteError`]) and a
 //! read-only [`ShopView`] that exposes owned JSON values without leaking internal shop state.
 
 use std::fmt;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::AdminApi;
+pub use crate::events::{AdminEvent, EventCause};
 use crate::outbox::{self, Channel as OutboxChannel};
 use crate::state::ShopState;
 use crate::version::ApiVersion;
 
-/// Causal lineage for an operation invoked in reaction to a prior event.
-///
-/// Carried on [`OpContext::cause`] so downstream orchestrators can track causal chains and
-/// cascade limits.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpCause {
-    /// Stable identifier of the originating root operation/event chain.
-    pub chain_id: String,
-    /// `0` for root operations; `parent.depth + 1` for reactive follow-up calls.
-    pub depth: u16,
-    /// Sequence number of the event that triggered this operation, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_seq: Option<u64>,
-}
-
-impl OpCause {
-    /// Starts a root causal chain at depth `0`.
-    pub fn root(chain_id: impl Into<String>) -> OpCause {
-        OpCause {
-            chain_id: chain_id.into(),
-            depth: 0,
-            parent_seq: None,
-        }
-    }
-
-    /// Derives a child causal link from `self` for a reactive follow-up operation.
-    pub fn child(&self, parent_seq: u64) -> OpCause {
-        OpCause {
-            chain_id: self.chain_id.clone(),
-            depth: self.depth.saturating_add(1),
-            parent_seq: Some(parent_seq),
-        }
-    }
-}
+/// Backwards-compatible alias for [`EventCause`].
+pub type OpCause = EventCause;
 
 /// Authorization context for an [`AdminApi::execute`] call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,8 +38,12 @@ pub struct OpContext {
     pub auth: OpAuth,
     /// Optional origin for self-referential URLs (uploads, bulk results, billing confirmation).
     pub origin: Option<String>,
-    /// Causal metadata when invoked in reaction to a prior event.
-    pub cause: Option<OpCause>,
+    /// Causal lineage metadata when invoked in reaction to a prior [`AdminEvent`].
+    ///
+    /// Propagates `chain_id`, `depth`, and `parent_seq` onto committed events and enforces
+    /// [`crate::EventOptions::max_cascade_depth`] and [`crate::EventOptions::max_cascade_events`]
+    /// on entry and on commit.
+    pub cause: Option<EventCause>,
     /// Whether to charge the shop's leaky-bucket throttle.
     pub throttle: bool,
     /// Include `extensions.cost.fields` debug breakdown in the GraphQL response.
@@ -123,6 +94,16 @@ impl OpContext {
         }
     }
 
+    /// A context for a reactive operation triggered by `event`.
+    ///
+    /// Targets `event.shop` with unrestricted scopes (`OpAuth::AllScopes`) and attaches
+    /// [`EventCause::child_of`]`(event)` so cascade depth and chain event limits are enforced.
+    pub fn triggered_by(event: &AdminEvent) -> OpContext {
+        OpContext::all_scopes()
+            .with_shop(&event.shop)
+            .with_cause(EventCause::child_of(event))
+    }
+
     /// Targets a specific shop domain (normalized like Shopify shop names).
     pub fn with_shop(mut self, shop: impl Into<String>) -> OpContext {
         self.shop = Some(shop.into());
@@ -142,7 +123,7 @@ impl OpContext {
     }
 
     /// Attaches causal lineage metadata for reactive operations.
-    pub fn with_cause(mut self, cause: OpCause) -> OpContext {
+    pub fn with_cause(mut self, cause: EventCause) -> OpContext {
         self.cause = Some(cause);
         self
     }
@@ -165,6 +146,8 @@ impl OpContext {
 pub struct ExecuteResponse {
     /// Standard GraphQL JSON envelope (`{"errors": [...], "data": ..., "extensions": {...}}`).
     pub body: Value,
+    /// Committed events produced by this operation, in strictly increasing `seq` order.
+    pub events: Vec<AdminEvent>,
     /// API version that answered.
     pub api_version: ApiVersion,
 }
@@ -218,6 +201,11 @@ pub enum ExecuteError {
     UnsupportedVersion(ApiVersion),
     /// A mutation or subscription was passed to a read-only [`ShopView::query`] call.
     MutationNotAllowed,
+    /// Reactive `OpContext.cause.depth` exceeded [`crate::EventOptions::max_cascade_depth`].
+    CascadeDepthExceeded { depth: u16, limit: u16 },
+    /// Reactive causal chain emitted (or would emit) more events than
+    /// [`crate::EventOptions::max_cascade_events`].
+    CascadeEventsExceeded { count: usize, limit: usize },
 }
 
 impl fmt::Display for ExecuteError {
@@ -233,6 +221,12 @@ impl fmt::Display for ExecuteError {
                     f,
                     "mutations are not allowed through read-only ShopView::query"
                 )
+            }
+            ExecuteError::CascadeDepthExceeded { depth, limit } => {
+                write!(f, "cascade depth {depth} exceeds limit {limit}")
+            }
+            ExecuteError::CascadeEventsExceeded { count, limit } => {
+                write!(f, "cascade event count {count} exceeds limit {limit}")
             }
         }
     }
@@ -324,8 +318,11 @@ impl<'a> ShopView<'a> {
     }
 
     /// Executes a strictly read-only GraphQL query against this shop with unrestricted read scopes
-    /// and throttling disabled, rejecting mutations and subscriptions without running shop ticks
-    /// or mutating shop state.
+    /// and throttling disabled, rejecting mutations and subscriptions.
+    ///
+    /// Unlike [`AdminApi::execute`], this skips `tick()` so due clock events (such as scheduled
+    /// listings, payment schedules, or data erasures) do not fire on reads and no shop state is
+    /// mutated.
     pub fn query(
         &self,
         document: &str,
@@ -335,6 +332,8 @@ impl<'a> ShopView<'a> {
     }
 
     /// Like [`ShopView::query`], selecting a named operation from `document`.
+    ///
+    /// Skips `tick()` so due clock events do not fire on reads and no shop state is mutated.
     pub fn query_operation(
         &self,
         document: &str,

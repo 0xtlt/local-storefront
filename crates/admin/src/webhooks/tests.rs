@@ -173,6 +173,7 @@ fn event(topic: &str, gid: &str) -> Event {
         at: Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap(),
         id: "event-1".to_string(),
         snapshot: None,
+        payload: None,
     }
 }
 
