@@ -94,13 +94,14 @@ fn the_records_of_a_created_shop_and_of_a_placed_order_are_in_shape() {
         }],
         ..Default::default()
     };
+    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(&result);
     lsf_app::admin::domains::orders::record_placed_order(
         shop,
         &lsf_app::admin::domains::orders::PlacedOrder {
             id: None,
             number: Some(1005),
             processed_at: "2026-05-01T09:30:00Z".parse().unwrap(),
-            result: &result,
+            result: &bridge_result,
             customer_id: store.customers.first().map(|customer| customer.id),
             company_location_id: None,
             email: None,

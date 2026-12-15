@@ -28,9 +28,9 @@ use super::Webhooks;
 use super::delivery::{NewDelivery, Request, SubscriptionRef};
 use super::sign::{self, triggered_at};
 use super::subscriptions::{Destination, resolve_uri};
+use crate::admin::app_config::EventSubscriptionConfig;
 use crate::admin::auth::signing::webhook_hmac;
 use crate::admin::state::ShopState;
-use crate::config::EventSubscriptionConfig;
 
 /// The product fields an Event can be triggered by.
 const PRODUCT_FIELDS: &[&str] = &[

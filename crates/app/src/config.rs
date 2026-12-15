@@ -16,6 +16,19 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+#[cfg(test)]
+use crate::admin::app_config::resolve_config_file_with_store;
+use crate::admin::app_config::{
+    AdminApp, AdminFunctionOwner, AdminFunctionSpec, CustomerAccountPageSpec, api_type_for_target,
+    parse_app_config, parse_declared_definitions,
+};
+pub use crate::admin::app_config::{
+    AppConfig, AppProxyConfig, ClientIdSource, DeclaredMetafieldDefinition, EVENT_TOPICS,
+    EventSubscriptionConfig, INSTALL_AGAIN, NOT_INSTALLED, WebhookSubscriptionConfig,
+    available_config_files, has_app_config, is_app_config_file_name, localized, no_client_id,
+    no_client_id_in, resolve_config_file, template_warnings, uninstalled_app_reason,
+    uninstalled_extensions_reason, uninstalled_proxy_reason,
+};
 use crate::config::version::{ApiVersion, TargetSpec, successor, target_spec};
 
 /// A Shopify app on disk.
@@ -48,55 +61,85 @@ pub struct App {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Where the client id of the app came from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ClientIdSource {
-    /// `client_id` of the app configuration file.
-    #[default]
-    File,
-    /// `SHOPIFY_API_KEY` of the environment, the app configuration file having none
-    /// (`client_id = ""`, as the app templates ship it).
-    Environment,
-    /// `SHOPIFY_API_KEY` of the app's `.env`.
-    DotEnv,
-    /// Nowhere: lsf uses its own (`lsf-local-client-id`).
-    None,
-}
-
-impl ClientIdSource {
-    /// Where the client id came from, as the start lines say it: `None` for the file.
-    pub fn describe(self, config_file: &str) -> Option<String> {
-        match self {
-            ClientIdSource::File => None,
-            ClientIdSource::Environment => Some(format!(
-                "from SHOPIFY_API_KEY of the environment ({config_file} has client_id = \"\")"
-            )),
-            ClientIdSource::DotEnv => Some(format!(
-                "from SHOPIFY_API_KEY of the app's .env ({config_file} has client_id = \"\")"
-            )),
-            ClientIdSource::None => Some(format!(
-                "lsf's own: {config_file} has client_id = \"\" and there is no SHOPIFY_API_KEY; set one of them to the backend's SHOPIFY_API_KEY"
-            )),
+impl From<&App> for AdminApp {
+    fn from(app: &App) -> Self {
+        let functions = app
+            .functions
+            .iter()
+            .map(|function| {
+                let first_target = function
+                    .targets
+                    .first()
+                    .map_or("", |target| target.target.as_str());
+                let api_type = api_type_for_target(first_target).to_string();
+                let input_query = function
+                    .targets
+                    .iter()
+                    .map(|target| target.input_query.as_str())
+                    .find(|query| !query.trim().is_empty())
+                    .map(str::to_string);
+                let mut owners = Vec::new();
+                for target in &function.targets {
+                    let owner = match target.kind {
+                        TargetKind::CartTransform => Some(AdminFunctionOwner::CartTransform),
+                        TargetKind::DeliveryCustomization => {
+                            Some(AdminFunctionOwner::DeliveryCustomization)
+                        }
+                        TargetKind::PaymentCustomization => {
+                            Some(AdminFunctionOwner::PaymentCustomization)
+                        }
+                        TargetKind::Validation => Some(AdminFunctionOwner::Validation),
+                        _ => None,
+                    };
+                    if let Some(owner) = owner
+                        && !owners.contains(&owner)
+                    {
+                        owners.push(owner);
+                    }
+                }
+                AdminFunctionSpec {
+                    handle: function.handle.clone(),
+                    name: function.name.clone(),
+                    api_type,
+                    api_version: function.api_version.clone(),
+                    input_query,
+                    owners,
+                }
+            })
+            .collect();
+        let customer_account_pages = app
+            .ui_extensions
+            .iter()
+            .filter(|extension| {
+                extension
+                    .targets
+                    .iter()
+                    .any(|target| target.target == "customer-account.page.render")
+            })
+            .map(|extension| CustomerAccountPageSpec {
+                handle: extension.handle.clone(),
+                name: extension.name.clone(),
+            })
+            .collect();
+        AdminApp {
+            root: app.root.clone(),
+            config_file: app.config_file.clone(),
+            name: app.name.clone(),
+            client_id: app.client_id.clone(),
+            client_id_source: app.client_id_source,
+            admin_warnings: app.admin_warnings.clone(),
+            handle: app.handle.clone(),
+            config: app.config.clone(),
+            functions,
+            customer_account_pages,
         }
     }
 }
 
-/// The topics of `[[events.subscription]]` lsf delivers.
-pub const EVENT_TOPICS: &[&str] = &["Product"];
-
-/// What the client id is when `shopify.app.toml` has none: the message of the warning, with
-/// the handle the admin opens the app at.
-pub fn no_client_id(handle: &str) -> String {
-    no_client_id_in("shopify.app.toml", handle)
-}
-
-/// What the client id is when `config_file` has none: the message of the warning, with
-/// the handle the admin opens the app at.
-pub fn no_client_id_in(config_file: &str, handle: &str) -> String {
-    format!(
-        "{config_file} has no client_id (client_id = \"\", as the app template ships it), and neither the environment nor the app's .env has SHOPIFY_API_KEY: lsf uses its own client id, {id}, and the admin opens the app at /admin/apps/{handle}. The backend's session tokens are refused unless its SHOPIFY_API_KEY is that value. Set client_id (shopify app config link writes it), or SHOPIFY_API_KEY in the app's .env to the backend's.",
-        id = crate::admin::domains::app::LOCAL_CLIENT_ID
-    )
+impl From<App> for AdminApp {
+    fn from(app: App) -> Self {
+        Self::from(&app)
+    }
 }
 
 impl App {
@@ -190,122 +233,6 @@ impl App {
                     .map(|extension| extension.handle.as_str()),
             )
             .collect()
-    }
-}
-
-/// The parts of `shopify.app*.toml` the Admin API and the webhooks of [`crate::admin`] read.
-#[derive(Clone, Debug, Default)]
-pub struct AppConfig {
-    /// The file name this configuration was read from (`shopify.app.toml`, `shopify.app.dev.toml`),
-    /// or `None` when constructed directly (displayed as `shopify.app.toml`).
-    pub file_name: Option<String>,
-    /// `application_url`: where Shopify loads the app, and the base of the relative webhook
-    /// `uri`s.
-    pub application_url: Option<String>,
-    /// `embedded`.
-    pub embedded: Option<bool>,
-    /// `[access_scopes] scopes`, split on commas and trimmed.
-    pub scopes: Vec<String>,
-    /// `[access_scopes] optional_scopes`.
-    pub optional_scopes: Vec<String>,
-    /// `[auth] redirect_urls`.
-    pub redirect_urls: Vec<String>,
-    /// `[webhooks] api_version`.
-    pub webhooks_api_version: Option<String>,
-    /// `[[webhooks.subscriptions]]`, in the order of the file.
-    pub webhook_subscriptions: Vec<WebhookSubscriptionConfig>,
-    /// `[app_proxy]`: `url`, `subpath`, `prefix`.
-    pub app_proxy: Option<AppProxyConfig>,
-    /// `[events] api_version`.
-    pub events_api_version: Option<String>,
-    /// `[[events.subscription]]`, in the order of the file: Shopify's Events.
-    pub event_subscriptions: Vec<EventSubscriptionConfig>,
-    /// The order metafield definitions it declares (`[order.metafields.<namespace>.<key>]`), in
-    /// the order of the file: what copies a cart metafield onto the order placed from the cart.
-    /// The definitions of the other owner types are not read.
-    pub order_metafields: Vec<DeclaredMetafieldDefinition>,
-}
-
-impl AppConfig {
-    /// The file name this configuration was read from (`shopify.app.toml`, `shopify.app.dev.toml`),
-    /// or `"shopify.app.toml"` when none was set.
-    pub fn file_name(&self) -> &str {
-        self.file_name.as_deref().unwrap_or("shopify.app.toml")
-    }
-}
-
-/// A metafield definition `shopify.app.toml` declares: `[order.metafields.app.gift_message]`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct DeclaredMetafieldDefinition {
-    /// `$app` for `app` (the app's reserved namespace, as shopify.dev's TOML reference writes
-    /// it), else as written (`custom`, as its page on capabilities does).
-    pub namespace: String,
-    pub key: String,
-    /// `type`.
-    pub kind: String,
-    pub name: Option<String>,
-    pub description: Option<String>,
-    /// `capabilities.cart_to_order_copyable`.
-    pub cart_to_order_copyable: bool,
-}
-
-/// One `[[webhooks.subscriptions]]` of `shopify.app.toml`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct WebhookSubscriptionConfig {
-    /// `topics`, as written (`orders/create`).
-    pub topics: Vec<String>,
-    /// `compliance_topics` (`customers/data_request`, `customers/redact`, `shop/redact`).
-    pub compliance_topics: Vec<String>,
-    /// `uri`: an absolute URL, or a path relative to `application_url`. Also `pubsub://…` and
-    /// `arn:aws:events:…`, which lsf cannot deliver to.
-    pub uri: String,
-    /// `filter`, in Shopify's search syntax.
-    pub filter: Option<String>,
-    /// `include_fields`.
-    pub include_fields: Vec<String>,
-    /// `name`.
-    pub name: Option<String>,
-}
-
-/// A `[[events.subscription]]` of `shopify.app.toml`: Shopify's Events
-/// (<https://shopify.dev/docs/apps/build/events-webhooks>), delivered with `Shopify-*` headers
-/// and a body of what `query` answers.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct EventSubscriptionConfig {
-    /// `handle`: in the body and in `Shopify-Handle`.
-    pub handle: String,
-    /// `topic`: a resource, `Product`.
-    pub topic: String,
-    /// `actions`: `create`, `update`, `delete`.
-    pub actions: Vec<String>,
-    /// `triggers`: the fields whose change is an `update` (`product.variants.price`,
-    /// `product.*`).
-    pub triggers: Vec<String>,
-    /// `uri`: as for a webhook subscription.
-    pub uri: String,
-    /// `query`: a GraphQL Admin API query run with the ids of what changed.
-    pub query: Option<String>,
-    /// `query_filter`: Shopify's search syntax over what `query` answers.
-    pub query_filter: Option<String>,
-}
-
-/// `[app_proxy]` of `shopify.app.toml`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct AppProxyConfig {
-    pub url: String,
-    pub subpath: String,
-    pub prefix: String,
-}
-
-impl AppProxyConfig {
-    /// `/<prefix>/<subpath>`: the storefront path that is proxied, spaces and slashes around
-    /// each part left out.
-    pub fn path(&self) -> String {
-        format!(
-            "/{}/{}",
-            self.prefix.trim().trim_matches('/'),
-            self.subpath.trim().trim_matches('/')
-        )
     }
 }
 
@@ -717,48 +644,6 @@ impl fmt::Display for Diagnostic {
 /// What [`load`] warns of an app without an `extensions` directory.
 pub const NO_EXTENSIONS: &str = "the app has no `extensions` directory";
 
-/// What every page and message says of the app's extensions while the app is not installed on
-/// the shop: uninstalled by `POST /__lsf/admin/uninstall` or `appUninstall`, as a merchant
-/// uninstalls it on Shopify.
-pub const NOT_INSTALLED: &str = "the app is not installed on the shop";
-
-/// How the app is installed again, as the messages say it.
-pub const INSTALL_AGAIN: &str =
-    "`POST /__lsf/admin/install`, OAuth or a token exchange installs it again";
-
-/// What the app is while it is not installed on the shop, as the home page and the terminal
-/// say it.
-pub fn uninstalled_app_reason() -> String {
-    format!(
-        "{NOT_INSTALLED}: its UI extensions do not render and its Functions do not run until it \
-         is installed again ({INSTALL_AGAIN})"
-    )
-}
-
-/// Why no UI extension of the app renders while it is not installed on the shop: Shopify
-/// removes an uninstalled app's extensions, and a reinstall brings back the checkout and
-/// customer account ones that were active (within 24 hours on Shopify; lsf has no checkout
-/// editor, so always).
-pub fn uninstalled_extensions_reason() -> String {
-    format!(
-        "{NOT_INSTALLED}: uninstalling it removed its UI extensions from the checkout, the \
-         thank-you page and the customer account, which render again once it is installed \
-         ({INSTALL_AGAIN})"
-    )
-}
-
-/// Why the storefront answers its own `404` on the path of the app proxy (`path`) while the app is
-/// not installed on the shop: Shopify gives a store the app's proxy when it installs the app (a
-/// change of `prefix` or `subpath` applies "only to new installations", which on a dev store
-/// means an uninstall and a reinstall, shopify.dev, "About app proxies"), so uninstalling it
-/// removes it, and a reinstall brings it back.
-pub fn uninstalled_proxy_reason(path: &str) -> String {
-    format!(
-        "{NOT_INSTALLED}: uninstalling it removed its app proxy, so {path} is the storefront's \
-         404 and no request reaches the backend until it is installed again ({INSTALL_AGAIN})"
-    )
-}
-
 /// The extensions the checkout uses. Every extension unless the user named some.
 #[derive(Clone, Debug, Default)]
 pub struct Selection {
@@ -912,349 +797,6 @@ pub fn load_with_config(dir: &Path, config: Option<&str>) -> Result<App, String>
     app.check_handles();
     app.check_template();
     Ok(app)
-}
-
-/// Whether `name` is a Shopify app configuration file name (`shopify.app.toml` or
-/// `shopify.app.<name>.toml`).
-pub fn is_app_config_file_name(name: &str) -> bool {
-    name == "shopify.app.toml"
-        || (name.starts_with("shopify.app.")
-            && name.ends_with(".toml")
-            && name.len() > "shopify.app..toml".len())
-}
-
-/// Whether `dir` contains a Shopify app configuration file (`shopify.app.toml` or
-/// `shopify.app.<name>.toml`).
-pub fn has_app_config(dir: &Path) -> bool {
-    if dir.join("shopify.app.toml").is_file() {
-        return true;
-    }
-    std::fs::read_dir(dir).ok().is_some_and(|entries| {
-        entries.flatten().any(|entry| {
-            let path = entry.path();
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(is_app_config_file_name)
-                && path.is_file()
-        })
-    })
-}
-
-/// Every Shopify app configuration file in `root`: `shopify.app.toml` first when present, then
-/// `shopify.app.<name>.toml` sorted by name.
-pub fn available_config_files(root: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let main = root.join("shopify.app.toml");
-    if main.is_file() {
-        files.push(main);
-    }
-    if let Ok(entries) = std::fs::read_dir(root) {
-        let mut others: Vec<PathBuf> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name != "shopify.app.toml" && is_app_config_file_name(name))
-                    && path.is_file()
-            })
-            .collect();
-        others.sort();
-        files.extend(others);
-    }
-    files
-}
-
-/// Resolves the app configuration file for `dir` (whose canonical path is `root`).
-///
-/// With `Some(requested)`, resolves `--config` strictly and returns `Err` when the file is
-/// missing. With `None`, checks Shopify CLI's cached selection (`shopify app config use`),
-/// then `shopify.app.toml`, then the first `shopify.app.<name>.toml`.
-pub fn resolve_config_file(
-    dir: &Path,
-    root: &Path,
-    config: Option<&str>,
-) -> Result<Option<PathBuf>, String> {
-    resolve_config_file_with_store(
-        dir,
-        root,
-        config,
-        shopify_cli_config_store_path().as_deref(),
-    )
-}
-
-fn resolve_config_file_with_store(
-    dir: &Path,
-    root: &Path,
-    config: Option<&str>,
-    store_file: Option<&Path>,
-) -> Result<Option<PathBuf>, String> {
-    if let Some(requested) = config {
-        return resolve_requested_config(root, requested).map(Some);
-    }
-    if let Some(cached) = store_file.and_then(|store| cached_config_in_file(store, dir, root))
-        && is_single_file_name(&cached)
-    {
-        let candidate = root.join(&cached);
-        if candidate.is_file() {
-            return Ok(Some(candidate));
-        }
-    }
-    Ok(available_config_files(root).into_iter().next())
-}
-
-fn resolve_requested_config(root: &Path, requested: &str) -> Result<PathBuf, String> {
-    let requested = requested.trim();
-    if requested.is_empty() {
-        return Err("--config cannot be empty".to_string());
-    }
-    let path = Path::new(requested);
-    if path.is_absolute() {
-        return if path.is_file() {
-            Ok(lsf_core::util::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
-        } else {
-            Err(missing_config_error(requested, root))
-        };
-    }
-    if requested.contains('/') || (cfg!(windows) && requested.contains('\\')) {
-        let in_root = root.join(path);
-        if in_root.is_file() {
-            return Ok(lsf_core::util::canonicalize(&in_root).unwrap_or(in_root));
-        }
-        if path.is_file() {
-            return Ok(lsf_core::util::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
-        }
-        return Err(missing_config_error(requested, root));
-    }
-    if is_app_config_file_name(requested) || requested.ends_with(".toml") {
-        let candidate = root.join(requested);
-        return if candidate.is_file() {
-            Ok(candidate)
-        } else {
-            Err(missing_config_error(requested, root))
-        };
-    }
-    // Shorthand name (`dev` -> `shopify.app.dev.toml`), with Shopify CLI's slugification fallback
-    // (`My Staging` -> `shopify.app.my-staging.toml`), and `default` -> `shopify.app.toml`.
-    let exact = format!("shopify.app.{requested}.toml");
-    let exact_path = root.join(&exact);
-    if exact_path.is_file() {
-        return Ok(exact_path);
-    }
-    let slug = slugify_config_name(requested);
-    if !slug.is_empty() && slug != requested {
-        let slug_path = root.join(format!("shopify.app.{slug}.toml"));
-        if slug_path.is_file() {
-            return Ok(slug_path);
-        }
-    }
-    if requested.eq_ignore_ascii_case("default") {
-        let default_path = root.join("shopify.app.toml");
-        if default_path.is_file() {
-            return Ok(default_path);
-        }
-        return Err(missing_config_error("shopify.app.toml", root));
-    }
-    let expected = if slug.is_empty() {
-        exact
-    } else {
-        format!("shopify.app.{slug}.toml")
-    };
-    Err(missing_config_error(&expected, root))
-}
-
-fn missing_config_error(expected: &str, root: &Path) -> String {
-    let available: Vec<String> = available_config_files(root)
-        .into_iter()
-        .filter_map(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_string)
-        })
-        .collect();
-    if available.is_empty() {
-        format!("cannot find {expected} in {}", root.display())
-    } else {
-        format!(
-            "cannot find {expected} in {} (available: {})",
-            root.display(),
-            available.join(", ")
-        )
-    }
-}
-
-/// Shopify CLI's `slugify` for `--config <name>`: lowercase, hyphenated, non-word characters dropped.
-fn slugify_config_name(text: &str) -> String {
-    let mut slug = String::new();
-    for c in text.trim().chars() {
-        if c.is_ascii_alphanumeric() {
-            slug.push(c.to_ascii_lowercase());
-        } else if (c.is_whitespace() || c == '_' || c == '-')
-            && !slug.is_empty()
-            && !slug.ends_with('-')
-        {
-            slug.push('-');
-        }
-    }
-    slug.trim_end_matches('-').to_string()
-}
-
-fn is_single_file_name(name: &str) -> bool {
-    let mut components = Path::new(name).components();
-    matches!(components.next(), Some(std::path::Component::Normal(_)))
-        && components.next().is_none()
-}
-
-/// Where Shopify CLI (`shopify app config use`) persists the active configuration file for each
-/// app directory: `LocalStorage({projectName: 'shopify-cli-app'})`, using `env-paths` (`-nodejs`).
-fn shopify_cli_config_store_path() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
-        Some(
-            PathBuf::from(home)
-                .join("Library")
-                .join("Preferences")
-                .join("shopify-cli-app-nodejs")
-                .join("config.json"),
-        )
-    }
-    #[cfg(windows)]
-    {
-        let base = std::env::var_os("APPDATA")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("USERPROFILE")
-                    .filter(|value| !value.is_empty())
-                    .map(|home| PathBuf::from(home).join("AppData").join("Roaming"))
-            })?;
-        Some(
-            base.join("shopify-cli-app-nodejs")
-                .join("Config")
-                .join("config.json"),
-        )
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|value| !value.is_empty())
-                    .map(|home| PathBuf::from(home).join(".config"))
-            })?;
-        Some(base.join("shopify-cli-app-nodejs").join("config.json"))
-    }
-}
-
-fn normalize_dir_key(path: &str) -> String {
-    let mut normalized = path.replace('\\', "/");
-    while normalized.len() > 1 && normalized.ends_with('/') {
-        if normalized.len() == 3 && normalized.as_bytes()[1] == b':' {
-            break;
-        }
-        normalized.pop();
-    }
-    if cfg!(windows) {
-        normalized.to_ascii_lowercase()
-    } else {
-        normalized
-    }
-}
-
-fn dir_matches(candidate: &str, targets: &[String], canonical_root: &Path) -> bool {
-    let normalized = normalize_dir_key(candidate);
-    if targets.iter().any(|target| target == &normalized) {
-        return true;
-    }
-    lsf_core::util::canonicalize(Path::new(candidate))
-        .ok()
-        .is_some_and(|path| path == canonical_root)
-}
-
-/// Reads the `configFile` stored by `shopify app config use` for `dir`/`root` from `store_file`.
-/// Handles both flat keys and nested objects created when `conf` splits directory paths on `.`.
-fn cached_config_in_file(store_file: &Path, dir: &Path, root: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string(store_file).ok()?;
-    let text = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
-    let json: Value = serde_json::from_str(text).ok()?;
-    let map = json.as_object()?;
-    let mut targets = vec![normalize_dir_key(&root.to_string_lossy())];
-    let dir_key = normalize_dir_key(&dir.to_string_lossy());
-    if !targets.contains(&dir_key) {
-        targets.push(dir_key);
-    }
-    if let Ok(abs) = std::path::absolute(dir) {
-        let abs_key = normalize_dir_key(&abs.to_string_lossy());
-        if !targets.contains(&abs_key) {
-            targets.push(abs_key);
-        }
-    }
-    find_cached_config(map, None, &targets, root)
-}
-
-fn find_cached_config(
-    object: &serde_json::Map<String, Value>,
-    prefix: Option<&str>,
-    targets: &[String],
-    canonical_root: &Path,
-) -> Option<String> {
-    if let Some(file) = object
-        .get("configFile")
-        .and_then(Value::as_str)
-        .filter(|file| !file.trim().is_empty())
-    {
-        let matched_key = prefix.is_some_and(|key| dir_matches(key, targets, canonical_root));
-        let matched_dir = object
-            .get("directory")
-            .and_then(Value::as_str)
-            .is_some_and(|directory| dir_matches(directory, targets, canonical_root));
-        if matched_key || matched_dir {
-            return Some(file.to_string());
-        }
-    }
-    for (key, value) in object {
-        let Some(child) = value.as_object() else {
-            continue;
-        };
-        let next = match prefix {
-            Some(prefix) => format!("{prefix}.{key}"),
-            None => key.clone(),
-        };
-        if let Some(found) = find_cached_config(child, Some(&next), targets, canonical_root) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-/// What the React Router template (`app/shopify.server.ts`) lacks to run against lsf: the
-/// fetch function that sends the Admin API to lsf, and the `headers` of `app/routes/app.tsx`
-/// that keep the library's reauthorize header. Nothing for another app.
-pub fn template_warnings(root: &Path) -> Vec<String> {
-    let read = |path: &str| std::fs::read_to_string(root.join(path)).ok();
-    let Some(server) = read("app/shopify.server.ts").or_else(|| read("app/shopify.server.js"))
-    else {
-        return Vec::new();
-    };
-    let mut warnings = Vec::new();
-    if !server.contains("setAbstractFetchFunc") {
-        warnings.push(
-            "app/shopify.server.ts does not replace the fetch function of @shopify/shopify-api (setAbstractFetchFunc): its token exchange and Admin API calls go to Shopify, not to lsf. Add the recipe of \"Point the backend at lsf\" in lsf's docs/admin.md, and set LSF_URL."
-                .to_string(),
-        );
-    }
-    if let Some(layout) = read("app/routes/app.tsx").or_else(|| read("app/routes/app.jsx"))
-        && !layout.contains("boundary.headers")
-    {
-        warnings.push(
-            "app/routes/app.tsx does not export headers (export const headers = (headersArgs) => boundary.headers(headersArgs)): a 401 of billing.request loses X-Shopify-API-Request-Failure-Reauthorize-Url, and App Bridge has nowhere to send the merchant."
-                .to_string(),
-        );
-    }
-    warnings
 }
 
 impl App {
@@ -1412,8 +954,12 @@ fn load_app_config(app: &mut App, file: Option<&Path>) {
             }
         }
     }
-    app.config = app_config(&table, Some(file_name.clone()));
-    app.config.order_metafields = declared_definitions(app, &table, "order", &file_name);
+    app.config = parse_app_config(&table, Some(file_name.clone()));
+    let (definitions, warnings) = parse_declared_definitions(&table, "order", &file_name);
+    for warning in warnings {
+        app.warn(None, warning);
+    }
+    app.config.order_metafields = definitions;
     for event in app.config.event_subscriptions.clone() {
         if !EVENT_TOPICS.contains(&event.topic.as_str()) {
             app.warn_admin(format!(
@@ -1423,144 +969,6 @@ fn load_app_config(app: &mut App, file: Option<&Path>) {
                 event.topic
             ));
         }
-    }
-}
-
-/// The metafield definitions `file_name` declares for an owner type
-/// (`[<owner>.metafields.<namespace>.<key>]`). One without a `type` is left out, with a warning.
-fn declared_definitions(
-    app: &mut App,
-    table: &toml::Table,
-    owner: &str,
-    file_name: &str,
-) -> Vec<DeclaredMetafieldDefinition> {
-    let mut definitions = Vec::new();
-    let namespaces = table
-        .get(owner)
-        .and_then(|owner| owner.get("metafields"))
-        .and_then(|metafields| metafields.as_table());
-    for (namespace, keys) in namespaces.into_iter().flatten() {
-        for (key, entry) in keys.as_table().into_iter().flatten() {
-            let Some(entry) = entry.as_table() else {
-                continue;
-            };
-            let text = |name: &str| entry.get(name).and_then(|v| v.as_str()).map(str::to_string);
-            let Some(kind) = text("type") else {
-                app.warn(
-                    None,
-                    format!(
-                        "{file_name}: `[{owner}.metafields.{namespace}.{key}]` has no `type`: \
-                         the definition is left out"
-                    ),
-                );
-                continue;
-            };
-            definitions.push(DeclaredMetafieldDefinition {
-                namespace: if namespace == "app" {
-                    "$app".to_string()
-                } else {
-                    namespace.clone()
-                },
-                key: key.clone(),
-                kind,
-                name: text("name"),
-                description: text("description"),
-                cart_to_order_copyable: entry
-                    .get("capabilities")
-                    .and_then(|capabilities| capabilities.get("cart_to_order_copyable"))
-                    .and_then(|enabled| enabled.as_bool())
-                    .unwrap_or(false),
-            });
-        }
-    }
-    definitions
-}
-
-/// The strings of an array, or of a comma-separated string (`scopes = "read_products,write_orders"`).
-fn strings(value: Option<&toml::Value>) -> Vec<String> {
-    match value {
-        Some(toml::Value::String(text)) => text
-            .split(',')
-            .map(str::trim)
-            .filter(|item| !item.is_empty())
-            .map(str::to_string)
-            .collect(),
-        Some(toml::Value::Array(items)) => items
-            .iter()
-            .filter_map(|item| item.as_str())
-            .map(|item| item.trim().to_string())
-            .filter(|item| !item.is_empty())
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn app_config(table: &toml::Table, file_name: Option<String>) -> AppConfig {
-    let section = |name: &str| table.get(name).and_then(|value| value.as_table());
-    let text_in = |table: Option<&toml::Table>, key: &str| {
-        table
-            .and_then(|table| table.get(key))
-            .and_then(|value| value.as_str())
-            .map(str::to_string)
-    };
-    let access_scopes = section("access_scopes");
-    let webhooks = section("webhooks");
-    let webhook_subscriptions = webhooks
-        .and_then(|webhooks| webhooks.get("subscriptions"))
-        .and_then(|value| value.as_array())
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| entry.as_table())
-                .map(|entry| WebhookSubscriptionConfig {
-                    topics: strings(entry.get("topics")),
-                    compliance_topics: strings(entry.get("compliance_topics")),
-                    uri: text_in(Some(entry), "uri").unwrap_or_default(),
-                    filter: text_in(Some(entry), "filter"),
-                    include_fields: strings(entry.get("include_fields")),
-                    name: text_in(Some(entry), "name"),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let app_proxy = section("app_proxy").map(|proxy| AppProxyConfig {
-        url: text_in(Some(proxy), "url").unwrap_or_default(),
-        subpath: text_in(Some(proxy), "subpath").unwrap_or_default(),
-        prefix: text_in(Some(proxy), "prefix").unwrap_or_default(),
-    });
-    let events = section("events");
-    let event_subscriptions = events
-        .and_then(|events| events.get("subscription"))
-        .and_then(|value| value.as_array())
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| entry.as_table())
-                .map(|entry| EventSubscriptionConfig {
-                    handle: text_in(Some(entry), "handle").unwrap_or_default(),
-                    topic: text_in(Some(entry), "topic").unwrap_or_default(),
-                    actions: strings(entry.get("actions")),
-                    triggers: strings(entry.get("triggers")),
-                    uri: text_in(Some(entry), "uri").unwrap_or_default(),
-                    query: text_in(Some(entry), "query"),
-                    query_filter: text_in(Some(entry), "query_filter"),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    AppConfig {
-        file_name,
-        events_api_version: text_in(events, "api_version"),
-        event_subscriptions,
-        application_url: text_in(Some(table), "application_url"),
-        embedded: table.get("embedded").and_then(|value| value.as_bool()),
-        scopes: strings(access_scopes.and_then(|scopes| scopes.get("scopes"))),
-        optional_scopes: strings(access_scopes.and_then(|scopes| scopes.get("optional_scopes"))),
-        redirect_urls: strings(section("auth").and_then(|auth| auth.get("redirect_urls"))),
-        webhooks_api_version: text_in(webhooks, "api_version"),
-        webhook_subscriptions,
-        app_proxy,
-        order_metafields: Vec::new(),
     }
 }
 
@@ -1650,48 +1058,6 @@ fn load_extension_file(app: &mut App, file: &Path) {
             }),
         }
     }
-}
-
-/// A text of `shopify.extension.toml` as Shopify shows it: `t:<key>` is the value of `<key>` (a
-/// dotted path) in the extension's default locale file (`locales/<lang>.default.json`), as
-/// `name = "t:name"` with `{"name": "Hide PayPal"}`; any other text is itself. `Err` says why a
-/// key has no value.
-pub fn localized(dir: &Path, text: &str) -> Result<String, String> {
-    let Some(key) = text.strip_prefix("t:") else {
-        return Ok(text.to_string());
-    };
-    let key = key.trim();
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("locales"))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.ends_with(".default.json"))
-        })
-        .collect();
-    files.sort();
-    let Some(file) = files.first() else {
-        return Err(format!(
-            "`{text}`: no default locale file (locales/<lang>.default.json) to read `{key}` from"
-        ));
-    };
-    let shown = format!(
-        "locales/{}",
-        file.file_name().unwrap_or_default().to_string_lossy()
-    );
-    let json: Value = std::fs::read_to_string(file)
-        .map_err(|error| format!("`{text}`: {shown}: {error}"))
-        .and_then(|source| {
-            serde_json::from_str(&source).map_err(|error| format!("`{text}`: {shown}: {error}"))
-        })?;
-    key.split('.')
-        .try_fold(&json, |value, part| value.get(part))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| format!("`{text}`: {shown} has no text at `{key}`"))
 }
 
 fn load_function(

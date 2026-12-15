@@ -1913,7 +1913,8 @@ fn billing_cycles_follow_the_shops_clock() {
 #[test]
 fn customer_account_pages_are_the_native_pages_and_the_full_pages_of_the_app() {
     let store = support::fixture_store("rich");
-    let mut app = support::fixture_app();
+    let mut app =
+        lsf_app::config::load(&support::fixture("admin-app")).expect("the fixture app loads");
     let page = |handle: &str, name: Option<&str>, target: &str| lsf_app::config::UiExtension {
         handle: handle.to_string(),
         name: name.map(str::to_string),
@@ -1941,7 +1942,8 @@ fn customer_account_pages_are_the_native_pages_and_the_full_pages_of_the_app() {
             "customer-account.profile.block.render",
         ),
     ];
-    let mut shop = ShopState::seeded(&store, Some(&app));
+    let admin_app = lsf_app::admin::app_config::AdminApp::from(&app);
+    let mut shop = ShopState::seeded(&store, Some(&admin_app));
     let answer = run(
         &mut shop,
         "{ customerAccountPages(first: 10) { nodes { __typename id handle title

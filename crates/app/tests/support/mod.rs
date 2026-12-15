@@ -39,8 +39,10 @@ fn store(source: &DataSource) -> Store {
 }
 
 /// The app of `tests/fixtures/admin-app`.
-pub fn fixture_app() -> lsf_app::config::App {
-    lsf_app::config::load(&fixture("admin-app")).expect("the fixture app loads")
+pub fn fixture_app() -> lsf_app::admin::app_config::AdminApp {
+    lsf_app::admin::app_config::AdminApp::from(
+        &lsf_app::config::load(&fixture("admin-app")).expect("the fixture app loads"),
+    )
 }
 
 /// The JSON body of an answer of the Admin API.

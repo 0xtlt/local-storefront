@@ -8,9 +8,9 @@ use crate::admin::resolve::{Registry, ShopResolver};
 use crate::admin::state::ShopState;
 
 /// The app of `tests/fixtures/platform-app`.
-pub(crate) fn platform_app() -> crate::config::App {
+pub(crate) fn platform_app() -> crate::admin::app_config::AdminApp {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/platform-app");
-    crate::config::load(&path).expect("the platform fixture app loads")
+    crate::admin::app_config::AdminApp::load(&path).expect("the platform fixture app loads")
 }
 
 /// The demo store, with the platform app installed.

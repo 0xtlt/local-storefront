@@ -77,7 +77,7 @@ fn reads_the_throttle_setting() {
 /// scopes granted.
 fn platform_api() -> std::sync::Arc<super::AdminApi> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/platform-app");
-    let app = crate::config::load(&root).expect("the app loads");
+    let app = crate::admin::app_config::AdminApp::load(&root).expect("the app loads");
     let (store, _) = lsf_core::store::load::load(
         &lsf_core::store::load::DataSource::Demo,
         &Default::default(),
@@ -558,7 +558,7 @@ fn scopes_changed_in_the_app_config_are_said() {
         )
     };
     std::fs::write(dir.join("shopify.app.toml"), config("read_products")).unwrap();
-    let app = crate::config::load(&dir).expect("the app loads");
+    let app = crate::admin::app_config::AdminApp::load(&dir).expect("the app loads");
     let (store, _) = lsf_core::store::load::load(
         &lsf_core::store::load::DataSource::Demo,
         &Default::default(),
@@ -607,7 +607,8 @@ fn scopes_changed_watches_the_selected_config_file_and_names_it() {
     };
     std::fs::write(dir.join("shopify.app.toml"), config("read_products")).unwrap();
     std::fs::write(dir.join("shopify.app.dev.toml"), config("read_orders")).unwrap();
-    let app = crate::config::load_with_config(&dir, Some("dev")).expect("the dev config loads");
+    let app = crate::admin::app_config::AdminApp::load_with_config(&dir, Some("dev"))
+        .expect("the dev config loads");
     let (store, _) = lsf_core::store::load::load(
         &lsf_core::store::load::DataSource::Demo,
         &Default::default(),

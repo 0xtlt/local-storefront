@@ -4513,13 +4513,14 @@ fn a_free_shipping_code_a_shipping_function_beats_is_valid_and_not_on_the_order(
     // Shown as entered, valid; the order placed does not carry it.
     assert!(result.discount_codes[0].applicable);
     let mut shop = lsf_app::admin::state::ShopState::seeded(&store(), None);
+    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(&result);
     let recorded = lsf_app::admin::domains::orders::record_placed_order(
         &mut shop,
         &lsf_app::admin::domains::orders::PlacedOrder {
             id: None,
             number: None,
             processed_at: "2026-05-01T09:30:00Z".parse().unwrap(),
-            result: &result,
+            result: &bridge_result,
             customer_id: None,
             company_location_id: None,
             email: Some("buyer@example.com"),

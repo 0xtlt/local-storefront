@@ -1250,7 +1250,9 @@ type = "function"
         use lsf_core::store::load::{DataSource, LoadOptions, load, load_with_overlays};
 
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tests/fixtures");
-        let shopify_app = lsf_app::config::load(&fixtures.join("admin-app")).unwrap();
+        let shopify_app = lsf_app::admin::app_config::AdminApp::from(
+            &lsf_app::config::load(&fixtures.join("admin-app")).unwrap(),
+        );
         let source = DataSource::Directory(fixtures.join("rich"));
         let (store, _) = load(&source, &LoadOptions::default());
         let mut state = ShopState::seeded(&store, Some(&shopify_app));

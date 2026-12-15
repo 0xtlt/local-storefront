@@ -2906,7 +2906,8 @@ mod tests {
     #[test]
     fn the_whole_store_projected_from_the_seed_is_the_store() {
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-        let app = crate::config::load(&fixtures.join("app")).expect("the fixture app");
+        let app = crate::admin::app_config::AdminApp::load(&fixtures.join("app"))
+            .expect("the fixture app");
         for (source, app) in [
             (DataSource::Directory(fixtures.join("rich")), Some(&app)),
             (DataSource::Demo, None),

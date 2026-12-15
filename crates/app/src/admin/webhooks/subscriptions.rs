@@ -11,9 +11,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::topics::{self, Topics};
+use crate::admin::app_config::AppConfig;
 use crate::admin::state::{Record, gid, parse_gid, value};
 use crate::admin::version::{self, ApiVersion};
-use crate::config::AppConfig;
 
 /// The API version of a subscription that names none: [`version::DEFAULT`]. What a payload is
 /// built in is the subscription's version as the server serves it
@@ -763,7 +763,7 @@ fn check_name(name: Option<&str>) -> Option<UserError> {
 
 #[cfg(test)]
 mod tests {
-    use crate::config::WebhookSubscriptionConfig;
+    use crate::admin::app_config::WebhookSubscriptionConfig;
 
     use super::*;
 

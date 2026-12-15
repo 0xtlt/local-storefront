@@ -2152,13 +2152,13 @@ fn redeem_codes_delete(
 mod tests {
     use serde_json::{Value, json};
 
+    use crate::admin::checkout_bridge::CodeDiscountEffect;
     use crate::admin::domains::app::code_discounts::{Buyer, for_checkout};
     use crate::admin::domains::test_support::{demo, topics};
     use crate::admin::graphql::{self, Request};
     use crate::admin::resolve::{Registry, ShopResolver};
     use crate::admin::state::ShopState;
     use crate::admin::version::ApiVersion;
-    use crate::checkout::CodeDiscountEffect;
 
     const OLD: &str = "2026-10";
     const NEW: &str = "2027-01";

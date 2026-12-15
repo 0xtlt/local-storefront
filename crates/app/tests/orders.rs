@@ -130,20 +130,24 @@ fn place_order_with(api: &AdminApi, number: u64, metafields: &[Metafield]) -> Op
         ..Address::default()
     };
     let id = format!("gid://shopify/Order/{number}");
+    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(&result);
+    let bridge_address = lsf_app::admin::checkout_bridge::Address::from(&address);
+    let bridge_metafields: Vec<lsf_app::admin::checkout_bridge::Metafield> =
+        metafields.iter().map(Into::into).collect();
     api.record_order(&PlacedOrder {
         id: Some(&id),
         number: Some(number),
         processed_at: "2026-05-01T09:30:00Z".parse().unwrap(),
-        result: &result,
+        result: &bridge_result,
         customer_id: Some(jane.id),
         company_location_id: None,
         email: Some(&jane.email),
         phone: None,
-        shipping_address: Some(&address),
+        shipping_address: Some(&bridge_address),
         note: None,
         attributes: &[],
         payment: Some("Credit card"),
-        metafields,
+        metafields: &bridge_metafields,
     })
     .map(|recorded| recorded.expect("the order is recorded").id)
 }
@@ -640,12 +644,13 @@ fn a_checkout_order_keeps_its_discounts_and_its_gateway() {
         },
         ..CheckoutResult::default()
     };
+    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(&result);
     let order = api
         .record_order(&PlacedOrder {
             id: None,
             number: Some(1004),
             processed_at: "2026-05-01T09:30:00Z".parse().unwrap(),
-            result: &result,
+            result: &bridge_result,
             customer_id: None,
             company_location_id: None,
             email: Some("buyer@example.com"),
@@ -752,7 +757,7 @@ fn after_an_uninstall_an_order_delivers_nothing_and_a_reinstall_brings_the_app_s
     let api = AdminApi::new(
         &support::demo_store(),
         AdminOptions {
-            app: Some(app),
+            app: Some(app.into()),
             client_secret: SECRET.to_string(),
             app_url: Some(receiver.url.clone()),
             throttle: ThrottleSetting::Store,
@@ -919,12 +924,13 @@ fn a_bundle_is_ordered_as_its_components_in_a_line_item_group() {
         },
         ..CheckoutResult::default()
     };
+    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(&result);
     let order = api
         .record_order(&PlacedOrder {
             id: None,
             number: Some(1004),
             processed_at: "2026-05-01T09:30:00Z".parse().unwrap(),
-            result: &result,
+            result: &bridge_result,
             customer_id: None,
             company_location_id: None,
             email: Some("buyer@example.com"),
@@ -1058,17 +1064,19 @@ fn a_split_checkout_places_one_fulfillment_order_per_delivery_group() {
         zip: Some("12345".into()),
         ..Address::default()
     };
+    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(&result);
+    let bridge_address = lsf_app::admin::checkout_bridge::Address::from(&address);
     let order = api
         .record_order(&PlacedOrder {
             id: None,
             number: None,
             processed_at: "2026-05-01T09:30:00Z".parse().unwrap(),
-            result: &result,
+            result: &bridge_result,
             customer_id: None,
             company_location_id: None,
             email: Some("ada@example.com"),
             phone: None,
-            shipping_address: Some(&address),
+            shipping_address: Some(&bridge_address),
             note: None,
             attributes: &[],
             payment: Some("Credit card"),

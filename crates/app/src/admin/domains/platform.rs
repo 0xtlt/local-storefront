@@ -38,7 +38,7 @@ pub fn staff_gid(id: u64) -> String {
 
 /// The records of the app platform: the shop owner as a staff member, the checkout profile and
 /// its configuration, the standard definition templates, the local theme, and the app's
-/// extensions [`crate::config`] does not read (kept as settings).
+/// extensions the checkout app loader does not read (kept as settings).
 pub fn seed(seed: &mut Seed) {
     let domain = seed.state.domain().to_string();
     let created = Seed::epoch_string();

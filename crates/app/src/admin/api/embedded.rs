@@ -319,9 +319,10 @@ fn app_page(
                 ("path".to_string(), app_path.clone()),
             ],
         );
-        let config_file = api
-            .app()
-            .map_or("shopify.app.toml", crate::config::App::config_file_name);
+        let config_file = api.app().map_or(
+            "shopify.app.toml",
+            crate::admin::app_config::AdminApp::config_file_name,
+        );
         return notice_page(
             api,
             Some(viewer),
@@ -334,9 +335,10 @@ fn app_page(
         );
     }
     let Some(frame) = api.launch_url(&viewer.shop, &app_path, viewer.user, &viewer.locale) else {
-        let config_file = api
-            .app()
-            .map_or("shopify.app.toml", crate::config::App::config_file_name);
+        let config_file = api.app().map_or(
+            "shopify.app.toml",
+            crate::admin::app_config::AdminApp::config_file_name,
+        );
         return notice_page(
             api,
             Some(viewer),
@@ -408,7 +410,7 @@ fn origin_of(url: &str) -> String {
 fn warnings(api: &AdminApi) -> Vec<String> {
     let mut warnings = api
         .app()
-        .map(crate::config::App::admin_warnings_now)
+        .map(crate::admin::app_config::AdminApp::admin_warnings_now)
         .unwrap_or_default();
     warnings.extend(api.backend_watch().hint());
     warnings

@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-use crate::config::AppConfig;
+use crate::admin::app_config::AppConfig;
 
 pub use control::{BuildTrigger, ShopList, TriggerError, TriggerRequest};
 pub use delivery::{

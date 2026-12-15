@@ -995,23 +995,30 @@ fn compute(
     );
     // The checkout as the buyer sees it, for the Admin API: `checkouts/create`, then
     // `checkouts/update` when it changes.
-    let attributes = super::admin::pairs(&session.cart_attributes);
-    super::admin::record_checkout(
-        state,
-        &lsf_app::admin::domains::checkouts::Checkout {
-            cart_token: &session.cart_token,
-            generation: basis.placed,
-            result: &result,
-            customer_id: session.customer_id,
-            email: checkout.email.as_deref(),
-            phone: checkout.phone.as_deref(),
-            shipping_address: checkout.shipping_address.as_ref(),
-            note: &session.cart_note,
-            attributes: &attributes,
-            payment: payment_name(&checkout, &result),
-            locale: Some(language.iso_code.as_str()),
-        },
-    );
+    if state.admin.is_some() {
+        let attributes = super::admin::pairs(&session.cart_attributes);
+        let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(&result);
+        let bridge_address = checkout
+            .shipping_address
+            .as_ref()
+            .map(lsf_app::admin::checkout_bridge::Address::from);
+        super::admin::record_checkout(
+            state,
+            &lsf_app::admin::domains::checkouts::Checkout {
+                cart_token: &session.cart_token,
+                generation: basis.placed,
+                result: &bridge_result,
+                customer_id: session.customer_id,
+                email: checkout.email.as_deref(),
+                phone: checkout.phone.as_deref(),
+                shipping_address: bridge_address.as_ref(),
+                note: &session.cart_note,
+                attributes: &attributes,
+                payment: payment_name(&checkout, &result),
+                locale: Some(language.iso_code.as_str()),
+            },
+        );
+    }
     Ok(Computed {
         json,
         result,
@@ -2219,22 +2226,29 @@ fn record_in_admin(
     >,
 > {
     let admin = state.admin.as_ref()?;
+    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(result);
+    let bridge_address = checkout
+        .shipping_address
+        .as_ref()
+        .map(lsf_app::admin::checkout_bridge::Address::from);
+    let bridge_metafields: Vec<lsf_app::admin::checkout_bridge::Metafield> =
+        checkout.metafields.iter().map(Into::into).collect();
     admin
         .api
         .record_order(&lsf_app::admin::domains::orders::PlacedOrder {
             id: None,
             number: Some(number),
             processed_at,
-            result,
+            result: &bridge_result,
             customer_id: placed.customer_id,
             company_location_id: placed.company_location,
             email: checkout.email.as_deref(),
             phone: checkout.phone.as_deref(),
-            shipping_address: checkout.shipping_address.as_ref(),
+            shipping_address: bridge_address.as_ref(),
             note: Some(placed.note.as_str()).filter(|note| !note.is_empty()),
             attributes: &placed.attributes,
             payment: payment_name(checkout, result),
-            metafields: &checkout.metafields,
+            metafields: &bridge_metafields,
         })
 }
 
@@ -2249,22 +2263,29 @@ fn record_review_in_admin(
     processed_at: chrono::DateTime<chrono::Utc>,
 ) -> Option<(String, String)> {
     let admin = state.admin.as_ref()?;
+    let bridge_result = lsf_app::admin::checkout_bridge::CheckoutResult::from(result);
+    let bridge_address = checkout
+        .shipping_address
+        .as_ref()
+        .map(lsf_app::admin::checkout_bridge::Address::from);
+    let bridge_metafields: Vec<lsf_app::admin::checkout_bridge::Metafield> =
+        checkout.metafields.iter().map(Into::into).collect();
     admin
         .api
         .record_review_draft(&lsf_app::admin::domains::orders::PlacedOrder {
             id: None,
             number: None,
             processed_at,
-            result,
+            result: &bridge_result,
             customer_id: placed.customer_id,
             company_location_id: placed.company_location,
             email: checkout.email.as_deref(),
             phone: checkout.phone.as_deref(),
-            shipping_address: checkout.shipping_address.as_ref(),
+            shipping_address: bridge_address.as_ref(),
             note: Some(placed.note.as_str()).filter(|note| !note.is_empty()),
             attributes: &placed.attributes,
             payment: payment_name(checkout, result),
-            metafields: &checkout.metafields,
+            metafields: &bridge_metafields,
         })
 }
 
@@ -2316,7 +2337,11 @@ fn extension_session_token(state: &ServerState, incoming: &Incoming, handle: &st
         Some(admin) => (admin.secret.clone(), admin.api.client_id().to_string()),
         None => (
             lsf_app::admin::auth::client_secret(None, Some(&options.app_dir)).0,
-            lsf_app::admin::domains::app::client_id(Some(&app)),
+            app.client_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .unwrap_or(lsf_app::admin::app_config::LOCAL_CLIENT_ID)
+                .to_string(),
         ),
     };
     let (session_id, _) = state.session_id(incoming);

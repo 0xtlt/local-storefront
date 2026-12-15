@@ -25,7 +25,7 @@ fn demo() -> (Store, ShopState) {
     (store, state)
 }
 
-fn rich() -> (Store, lsf_app::config::App, ShopState) {
+fn rich() -> (Store, lsf_app::admin::app_config::AdminApp, ShopState) {
     let store = support::fixture_store("rich");
     let app = support::fixture_app();
     let state = ShopState::seeded(&store, Some(&app));

@@ -71,9 +71,11 @@ impl Admin {
         theme: &Path,
         quiet: bool,
     ) -> Admin {
-        let app = app_dir.and_then(|dir| {
-            lsf_app::config::load_with_config(dir, settings.app_config.as_deref()).ok()
-        });
+        let app = app_dir
+            .and_then(|dir| {
+                lsf_app::config::load_with_config(dir, settings.app_config.as_deref()).ok()
+            })
+            .map(lsf_app::admin::app_config::AdminApp::from);
         let (secret, secret_source) =
             lsf_app::admin::auth::client_secret(settings.client_secret.as_deref(), app_dir);
         let secret_file = app_dir.map(|dir| dir.join(".env"));
@@ -230,10 +232,10 @@ impl Admin {
             .app()
             .and_then(|app| app.admin_handle())
             .unwrap_or_else(|| self.api.client_id().to_string());
-        let config_file = self
-            .api
-            .app()
-            .map_or("shopify.app.toml", lsf_app::config::App::config_file_name);
+        let config_file = self.api.app().map_or(
+            "shopify.app.toml",
+            lsf_app::admin::app_config::AdminApp::config_file_name,
+        );
         Some(format!(
             "pricing: {} ({source}): {origin}/admin/charges/{key}/pricing_plans   (managed pricing: the Billing API creates no charge{})",
             crate::output::count(pricing.plans.len(), "plan", "plans"),
@@ -364,10 +366,13 @@ pub fn code_discounts(
     let Some(admin) = &state.admin else {
         return Vec::new();
     };
-    let mut discounts = admin
+    let mut discounts: Vec<lsf_app::checkout::CodeDiscountConfig> = admin
         .api
         .with_default_shop(|shop| code_discounts::for_checkout(shop, buyer))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .map(Into::into)
+        .collect();
     if let Some(presentment) = &store.presentment {
         let convert =
             |cents: &mut i64| *cents = presentment.rate.convert(*cents, &presentment.currency);

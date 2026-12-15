@@ -13,6 +13,10 @@ use serde_json::{Map, Value, json};
 use super::samples::{self, SampleError, ShopLookup};
 use super::sync::{StoreSync, Synced};
 use super::{HttpRequest, HttpResponse};
+use crate::admin::app_config::{
+    AdminApp, EVENT_TOPICS, EventSubscriptionConfig, uninstalled_app_reason,
+    uninstalled_proxy_reason,
+};
 use crate::admin::auth::oauth::{self, AppAuth};
 use crate::admin::auth::scopes::{self, ALL_SCOPES};
 use crate::admin::auth::tokens::{Grant, GrantSource, Revocation, TokenError, Tokens};
@@ -27,7 +31,6 @@ use crate::admin::version::{self, AdminPath, ApiVersion, Resolution, Served};
 use crate::admin::webhooks::{
     AppUrls, DeliveryOptions, Settings, TriggerError, TriggerRequest, Webhooks,
 };
-use crate::config::App;
 
 /// The answer to a request without a valid access token: Shopify's, word for word.
 /// Shopify's REST endpoint of a token's scopes, the one REST path lsf serves.
@@ -79,7 +82,7 @@ pub struct Preview {
 pub struct AdminOptions {
     /// The app of `--app`: its client id, scopes, webhooks and redirect URLs. Without it, lsf's
     /// local client id, every scope, and no subscription.
-    pub app: Option<App>,
+    pub app: Option<AdminApp>,
     /// What OAuth, session tokens and webhooks are signed with: [`crate::admin::auth::client_secret`].
     pub client_secret: String,
     /// `--app-url`: where the backend listens.
@@ -152,7 +155,7 @@ pub struct AdminApi {
     webhooks: Webhooks,
     throttle: Throttle,
     auth: AppAuth,
-    app: Option<App>,
+    app: Option<AdminApp>,
     /// The scopes the app is installed with: `[access_scopes] scopes`, every scope without an
     /// app.
     scopes: Vec<String>,
@@ -213,7 +216,7 @@ struct PricingPlans {
 type AppConfigSeen = (Option<(u64, u128)>, Option<Vec<String>>);
 
 /// The app's configuration file as the server starts: what a later look compares with.
-fn app_config_seen(app: Option<&App>) -> AppConfigSeen {
+fn app_config_seen(app: Option<&AdminApp>) -> AppConfigSeen {
     let Some(app) = app else {
         return (None, None);
     };
@@ -434,7 +437,7 @@ impl AdminApi {
 
     /// Prints with `notices` what the server's terminal says when the app is uninstalled from a
     /// shop or installed on it again, a line each: what stops and what comes back
-    /// (`crate::config::NOT_INSTALLED`). The server leaves it out with `--quiet`.
+    /// (`crate::admin::app_config::NOT_INSTALLED`). The server leaves it out with `--quiet`.
     pub fn with_notices(mut self, notices: Log) -> AdminApi {
         self.notices = Some(notices);
         self
@@ -471,13 +474,10 @@ impl AdminApi {
                  the app to create again{definitions}{proxy}"
             )
         } else {
-            format!("{shop}: {}", crate::config::uninstalled_app_reason())
+            format!("{shop}: {}", uninstalled_app_reason())
         });
         if !installed && let Some(path) = self.proxied_path(shop) {
-            notices(&format!(
-                "{shop}: {}",
-                crate::config::uninstalled_proxy_reason(&path)
-            ));
+            notices(&format!("{shop}: {}", uninstalled_proxy_reason(&path)));
         }
     }
 
@@ -675,7 +675,7 @@ impl AdminApi {
     }
 
     /// The app of `--app`, when the server has one.
-    pub fn app(&self) -> Option<&App> {
+    pub fn app(&self) -> Option<&AdminApp> {
         self.app.as_ref()
     }
 
@@ -1183,13 +1183,11 @@ impl AdminApi {
     }
 
     /// The `[[events.subscription]]` of the app lsf delivers.
-    fn event_subscriptions(&self) -> Vec<&crate::config::EventSubscriptionConfig> {
+    fn event_subscriptions(&self) -> Vec<&EventSubscriptionConfig> {
         self.app
             .iter()
             .flat_map(|app| &app.config.event_subscriptions)
-            .filter(|subscription| {
-                crate::config::EVENT_TOPICS.contains(&subscription.topic.as_str())
-            })
+            .filter(|subscription| EVENT_TOPICS.contains(&subscription.topic.as_str()))
             .collect()
     }
 

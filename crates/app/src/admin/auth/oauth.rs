@@ -102,7 +102,7 @@ pub struct AppAuth {
 impl AppAuth {
     /// The app of `config`.
     pub fn from_app(
-        config: &crate::config::AppConfig,
+        config: &crate::admin::app_config::AppConfig,
         client_id: &str,
         client_secret: &str,
         app_url: Option<&str>,

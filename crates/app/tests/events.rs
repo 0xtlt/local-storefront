@@ -44,7 +44,7 @@ fn api(receiver: &Receiver, filter: Option<&str>) -> AdminApi {
     AdminApi::new(
         &demo_store(),
         AdminOptions {
-            app: Some(app),
+            app: Some(app.into()),
             client_secret: SECRET.to_string(),
             app_url: None,
             throttle: ThrottleSetting::Off,

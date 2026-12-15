@@ -10,15 +10,15 @@ use lsf_core::store::{CheckoutMetafield, Image, Metafields};
 use serde_json::Value;
 
 use super::{Clock, Record, ShopState, value};
+use crate::admin::app_config::AdminApp;
 use crate::admin::domains::{
     app, catalog, content, customers, logistics, markets, orders, platform, pos, staff,
     subscriptions,
 };
-use crate::config::App;
 
 /// The records of the store data and of the app. The same data gives the same records, ids and
 /// dates every time (dates the data does not give are fixed ones, never the clock).
-pub fn seed(store: &Store, app: Option<&App>) -> ShopState {
+pub fn seed(store: &Store, app: Option<&AdminApp>) -> ShopState {
     let mut seed = Seed::new(store, app);
     content::seed_shop(&mut seed);
     catalog::seed(&mut seed);
@@ -44,7 +44,7 @@ pub fn seed(store: &Store, app: Option<&App>) -> ShopState {
 /// What the seed of every family reads and writes.
 pub struct Seed<'a> {
     pub store: &'a Store,
-    pub app: Option<&'a App>,
+    pub app: Option<&'a AdminApp>,
     /// The shop being seeded.
     pub state: ShopState,
     /// The currency of the shop: every amount of the store data is in it.
@@ -60,7 +60,7 @@ pub struct Seed<'a> {
 }
 
 impl<'a> Seed<'a> {
-    pub fn new(store: &'a Store, app: Option<&'a App>) -> Seed<'a> {
+    pub fn new(store: &'a Store, app: Option<&'a AdminApp>) -> Seed<'a> {
         let domain = store.shop.permanent_domain.to_ascii_lowercase();
         let host = store
             .shop

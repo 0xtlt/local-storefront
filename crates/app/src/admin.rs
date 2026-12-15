@@ -6,8 +6,10 @@
 //! The design, and what each module owns: `crates/app/docs/admin/design.md`.
 
 pub mod api;
+pub mod app_config;
 pub mod assets;
 pub mod auth;
+pub mod checkout_bridge;
 pub mod domains;
 pub mod graphiql;
 pub mod graphql;

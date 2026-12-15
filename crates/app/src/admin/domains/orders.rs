@@ -1129,7 +1129,7 @@ fn line_item_record_with_presentment(
 /// `discount` taken off it, in the `LineItemGroup` `group` when it is a component of a bundle.
 fn placed_line(
     state: &ShopState,
-    line: &crate::checkout::ResultLine,
+    line: &crate::admin::checkout_bridge::ResultLine,
     discount: i64,
     group: Option<String>,
 ) -> LineDraft {
@@ -1206,7 +1206,10 @@ fn split(amount: i64, weights: &[i64]) -> Vec<i64> {
 
 /// Records the `LineItemGroup` of the components of the bundle `line`: its title, quantity,
 /// product, variant and attributes, as the parent line had them. Returns its GID.
-fn insert_line_item_group(state: &mut ShopState, line: &crate::checkout::ResultLine) -> String {
+fn insert_line_item_group(
+    state: &mut ShopState,
+    line: &crate::admin::checkout_bridge::ResultLine,
+) -> String {
     let id = state.new_gid("LineItemGroup");
     let attributes: Vec<Value> = line
         .attributes
@@ -1257,7 +1260,7 @@ pub struct PlacedOrder<'a> {
     pub number: Option<u64>,
     pub processed_at: DateTime<Utc>,
     /// The lines, discounts, delivery and costs.
-    pub result: &'a crate::checkout::CheckoutResult,
+    pub result: &'a crate::admin::checkout_bridge::CheckoutResult,
     /// The logged-in customer, by their lsf-core id.
     pub customer_id: Option<u64>,
     /// The company location the buyer ordered for (a B2B checkout), by its lsf-core id: the
@@ -1266,14 +1269,14 @@ pub struct PlacedOrder<'a> {
     pub company_location_id: Option<u64>,
     pub email: Option<&'a str>,
     pub phone: Option<&'a str>,
-    pub shipping_address: Option<&'a crate::checkout::Address>,
+    pub shipping_address: Option<&'a crate::admin::checkout_bridge::Address>,
     pub note: Option<&'a str>,
     pub attributes: &'a [(String, String)],
     /// The name of the payment method chosen: the gateway of the transaction.
     pub payment: Option<&'a str>,
     /// The metafields of the cart (those the checkout UI extensions wrote): the ones an ORDER
     /// definition copies become the order's ([`copy_cart_metafields`]).
-    pub metafields: &'a [crate::checkout::Metafield],
+    pub metafields: &'a [crate::admin::checkout_bridge::Metafield],
 }
 
 /// The `DraftOrderInput` of a checkout a payment customization submitted for review
@@ -1470,10 +1473,12 @@ pub fn record_placed_order(
                 line.discount_allocations
                     .iter()
                     .zip(&allocations)
-                    .map(|(allocation, shares)| crate::checkout::DiscountAllocation {
-                        amount: shares[position],
-                        ..allocation.clone()
-                    })
+                    .map(
+                        |(allocation, shares)| crate::admin::checkout_bridge::DiscountAllocation {
+                            amount: shares[position],
+                            ..allocation.clone()
+                        },
+                    )
                     .collect(),
             );
         }
@@ -1497,7 +1502,7 @@ pub fn record_placed_order(
         discounted: result
             .delivery_groups
             .iter()
-            .map(crate::checkout::DeliveryGroup::selected_cost)
+            .map(crate::admin::checkout_bridge::DeliveryGroup::selected_cost)
             .sum(),
         ..ShippingDraft::default()
     });
@@ -1659,7 +1664,7 @@ pub fn record_placed_order(
 fn copy_cart_metafields(
     state: &mut ShopState,
     order: &str,
-    metafields: &[crate::checkout::Metafield],
+    metafields: &[crate::admin::checkout_bridge::Metafield],
 ) {
     use super::content::metafields::{
         definition_kind, find_definition, set, shop_currency, stored_namespace, validations_of,
@@ -1702,8 +1707,8 @@ fn copy_cart_metafields(
 fn record_discounts(
     state: &mut ShopState,
     order: &str,
-    result: &crate::checkout::CheckoutResult,
-    line_allocations: &[Vec<crate::checkout::DiscountAllocation>],
+    result: &crate::admin::checkout_bridge::CheckoutResult,
+    line_allocations: &[Vec<crate::admin::checkout_bridge::DiscountAllocation>],
 ) {
     let Some(currency) = state
         .get(order)
@@ -1720,10 +1725,10 @@ fn record_discounts(
         .map(|(index, discount)| {
             let details = &discount.details;
             let value = match details.value {
-                crate::checkout::DiscountValue::Percentage(percentage) => {
+                crate::admin::checkout_bridge::DiscountValue::Percentage(percentage) => {
                     json!({"__typename": "PricingPercentageValue", "percentage": percentage})
                 }
-                crate::checkout::DiscountValue::Fixed(cents) => {
+                crate::admin::checkout_bridge::DiscountValue::Fixed(cents) => {
                     let mut money = value::money_v2(cents, &currency);
                     money["__typename"] = json!("MoneyV2");
                     money
@@ -1752,7 +1757,7 @@ fn record_discounts(
     if applications.is_empty() {
         return;
     }
-    let allocations = |made: &[crate::checkout::DiscountAllocation]| -> Value {
+    let allocations = |made: &[crate::admin::checkout_bridge::DiscountAllocation]| -> Value {
         made.iter()
             .filter_map(|allocation| {
                 Some(json!({
@@ -1768,7 +1773,7 @@ fn record_discounts(
             record.insert("discountAllocations".to_string(), made);
         }
     }
-    let shipping: Vec<crate::checkout::DiscountAllocation> = result
+    let shipping: Vec<crate::admin::checkout_bridge::DiscountAllocation> = result
         .delivery_groups
         .iter()
         .flat_map(|group| group.discount_allocations.iter().cloned())
