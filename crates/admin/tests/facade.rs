@@ -425,6 +425,7 @@ fn control_routes_option_gates_lsf_endpoints_while_preserving_shopify_protocol()
         ("GET", "/admin/apps/platform-fixtures/settings"),
         ("GET", "/__lsf/admin"),
         ("DELETE", "/__lsf/admin"),
+        ("GET", "/__lsf/admin/events"),
         ("POST", "/__lsf/admin/shops"),
         ("POST", "/__lsf/admin/install"),
         ("POST", "/__lsf/admin/uninstall"),

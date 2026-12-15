@@ -157,11 +157,15 @@ fn flow_trigger_receive(m: &mut Mutation<'_>, ctx: &FieldContext<'_>) -> Result<
         state,
         Entry::new(Channel::Flow, "flow_trigger")
             .to(handle.as_str())
-            .data(Value::Object(payload_object)),
+            .data(Value::Object(payload_object.clone())),
     );
-    state.emit(
-        super::super::app::CHANGED,
+    state.emit_payload(
+        "flow/trigger_received",
         &format!("flow_trigger/{handle}"),
+        json!({
+            "handle": handle,
+            "payload": payload_object,
+        }),
     );
     m.note(format!(
         "flowTriggerReceive: lsf runs no Flow workflow; the trigger `{handle}` is in GET /__lsf/admin/outbox"

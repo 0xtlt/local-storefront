@@ -63,10 +63,6 @@ name = "embedded"
 required-features = ["embedded-ui"]
 
 [[test]]
-name = "events"
-required-features = ["network"]
-
-[[test]]
 name = "orders"
 required-features = ["network"]
 

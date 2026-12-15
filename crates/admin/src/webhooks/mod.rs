@@ -18,7 +18,7 @@ pub mod sign;
 pub mod subscriptions;
 pub mod topics;
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -93,7 +93,7 @@ pub struct Webhooks {
     clock: AdminClock,
     ids: Arc<IdGen>,
     /// The versions payloads are built in: those the server serves.
-    versions: Served,
+    versions: RwLock<Served>,
     /// The one version every payload is built in, whatever its subscription asks for:
     /// `lsf app webhook trigger --api-version`.
     payload_version: Option<ApiVersion>,
@@ -145,7 +145,7 @@ impl Webhooks {
             deliveries: Deliveries::with_clock(settings.delivery, clock.clone()),
             clock,
             ids,
-            versions: Served::default(),
+            versions: RwLock::new(Served::default()),
             payload_version: None,
         }
     }
@@ -220,16 +220,31 @@ impl Webhooks {
 
     /// Builds the payloads in the versions a server serves: a subscription's own when it is one
     /// of them, else as [`Served::for_webhook`] says. [`Served::default`] otherwise.
-    pub fn with_versions(mut self, versions: Served) -> Webhooks {
-        self.versions = versions;
+    pub fn with_versions(self, versions: Served) -> Webhooks {
+        self.set_versions(versions);
         self
+    }
+
+    /// Updates the versions payloads are built in.
+    pub fn set_versions(&self, versions: Served) {
+        *self
+            .versions
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = versions;
+    }
+
+    fn served_versions(&self) -> Served {
+        self.versions
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// Builds every payload in `version`, as `shopify app webhook trigger --api-version` sends
     /// the sample of that version: a subscription that asks for another gets it all the same,
     /// and its delivery's notes say so.
     pub fn with_payload_version(mut self, version: ApiVersion) -> Webhooks {
-        self.versions = Served::new([version]);
+        self.set_versions(Served::new([version]));
         self.payload_version = Some(version);
         self
     }
@@ -321,6 +336,14 @@ impl Webhooks {
     /// event's snapshot is used, the record being gone. For `app/scopes_update`, the snapshot is
     /// the installation before the change, whose scopes are `previous`.
     pub fn emit(&self, event: &Event, lookup: &dyn Lookup) -> Vec<u64> {
+        let prepared = self.prepare_emit(event, lookup);
+        self.dispatch_prepared(prepared)
+    }
+
+    /// Captures matching subscriptions and builds webhook payloads from `lookup` without queuing
+    /// deliveries yet, so callers can release shop locks before dispatching via
+    /// [`Webhooks::dispatch_prepared`].
+    pub(crate) fn prepare_emit(&self, event: &Event, lookup: &dyn Lookup) -> Vec<PreparedDelivery> {
         let subscriptions: Vec<Subscription> = {
             let registry = self.registry();
             if !registry.is_installed(&event.shop) && event.topic != "app/uninstalled" {
@@ -343,58 +366,153 @@ impl Webhooks {
             domain: &event.shop,
         };
         let payload = event_payload(event, &lookup);
-        let occurrence = Occurrence {
-            topic: &event.topic,
-            shop: &event.shop,
-            event_id: &event.id,
-            at: event.at,
-            resource: Some(&event.gid),
-        };
         let gone = event.topic.ends_with("/delete") || event.topic == "inventory_levels/disconnect";
         subscriptions
-            .iter()
+            .into_iter()
             .map(|subscription| {
-                let Ok(body) = &payload else {
-                    return self.deliver(subscription, &occurrence, payload.as_ref(), Vec::new());
-                };
-                if !subscription.wants_metafields() {
-                    return self.deliver(subscription, &occurrence, Ok(body), Vec::new());
-                }
-                // The metafields the subscription names, read from the record as the change
-                // left it. A `…/delete` payload is the id alone, as on Shopify.
-                let owner = (!gone)
-                    .then(|| lookup.record(&event.gid))
-                    .flatten()
-                    .filter(|_| body.is_object());
-                let wanted = |namespace: &str, key: &str| subscription.wants_metafield(namespace, key);
-                match owner.and_then(|owner| payload::metafields(&owner, &lookup, &wanted)) {
-                    Some(metafields) => {
-                        let mut body = body.clone();
-                        if let Some(object) = body.as_object_mut() {
-                            object.insert("metafields".to_string(), metafields);
-                        }
-                        let cut = !subscription.include_fields.is_empty()
-                            && !subscription
-                                .include_fields
-                                .iter()
-                                .any(|field| field.trim() == "metafields");
-                        let notes = if cut {
-                            vec!["includeFields leaves `metafields` out, so the payload has none: add `metafields` to includeFields (lsf applies includeFields to them; Shopify does not document it)".to_string()]
-                        } else {
-                            Vec::new()
+                let reference = Some(SubscriptionRef::of(&subscription));
+                let (body, notes) = match &payload {
+                    Err(reason) => (Err(reason.clone()), Vec::new()),
+                    Ok(body) if !subscription.wants_metafields() => (Ok(body.clone()), Vec::new()),
+                    Ok(body) => {
+                        // The metafields the subscription names, read from the record as the change
+                        // left it. A `…/delete` payload is the id alone, as on Shopify.
+                        let owner = (!gone)
+                            .then(|| lookup.record(&event.gid))
+                            .flatten()
+                            .filter(|_| body.is_object());
+                        let wanted = |namespace: &str, key: &str| {
+                            subscription.wants_metafield(namespace, key)
                         };
-                        self.deliver(subscription, &occurrence, Ok(&body), notes)
+                        match owner.and_then(|owner| payload::metafields(&owner, &lookup, &wanted))
+                        {
+                            Some(metafields) => {
+                                let mut body = body.clone();
+                                if let Some(object) = body.as_object_mut() {
+                                    object.insert("metafields".to_string(), metafields);
+                                }
+                                let cut = !subscription.include_fields.is_empty()
+                                    && !subscription
+                                        .include_fields
+                                        .iter()
+                                        .any(|field| field.trim() == "metafields");
+                                let notes = if cut {
+                                    vec!["includeFields leaves `metafields` out, so the payload has none: add `metafields` to includeFields (lsf applies includeFields to them; Shopify does not document it)".to_string()]
+                                } else {
+                                    Vec::new()
+                                };
+                                (Ok(body), notes)
+                            }
+                            None => (
+                                Ok(body.clone()),
+                                vec![format!(
+                                    "the subscription names metafields, and the payload of `{}` has none: what `{}` is has no metafields, or lsf does not add them to this topic",
+                                    event.topic, event.gid
+                                )],
+                            ),
+                        }
                     }
-                    None => self.deliver(
-                        subscription,
-                        &occurrence,
-                        Ok(body),
-                        vec![format!(
-                            "the subscription names metafields, and the payload of `{}` has none: what `{}` is has no metafields, or lsf does not add them to this topic",
-                            event.topic, event.gid
-                        )],
-                    ),
+                };
+                PreparedDelivery {
+                    subscription,
+                    reference,
+                    topic: event.topic.clone(),
+                    shop: event.shop.clone(),
+                    event_id: event.id.clone(),
+                    at: event.at,
+                    resource: Some(event.gid.clone()),
+                    payload: body,
+                    notes,
                 }
+            })
+            .collect()
+    }
+
+    /// Prepares compliance/on-demand trigger deliveries with an explicit `event_id` for
+    /// post-commit dispatch via [`Webhooks::dispatch_prepared`].
+    pub(crate) fn prepare_trigger_with_id(
+        &self,
+        trigger: &Trigger,
+        event_id: &str,
+    ) -> Vec<PreparedDelivery> {
+        let resource = trigger
+            .payload
+            .get("admin_graphql_api_id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if let Some(address) = trigger.address {
+            let subscription = Subscription {
+                id: String::new(),
+                source: subscriptions::Source::AppConfig { entry: 0 },
+                topic: trigger.topic.to_string(),
+                uri: address.to_string(),
+                name: None,
+                filter: None,
+                include_fields: Vec::new(),
+                metafield_namespaces: Vec::new(),
+                metafields: Vec::new(),
+                format: subscriptions::Format::Json,
+                api_version: self.served_versions().primary().name().to_string(),
+                created_at: trigger.at,
+                updated_at: trigger.at,
+            };
+            return vec![PreparedDelivery {
+                subscription,
+                reference: None,
+                topic: trigger.topic.to_string(),
+                shop: trigger.shop.to_string(),
+                event_id: event_id.to_string(),
+                at: trigger.at,
+                resource,
+                payload: Ok(trigger.payload.clone()),
+                notes: Vec::new(),
+            }];
+        }
+        self.subscriptions(trigger.shop)
+            .into_iter()
+            .filter(|subscription| subscription.topic == trigger.topic)
+            .map(|subscription| {
+                let reference = Some(SubscriptionRef::of(&subscription));
+                let notes = if subscription.wants_metafields() {
+                    vec!["a triggered webhook is the topic's sample: the metafields the subscription names are not added".to_string()]
+                } else {
+                    Vec::new()
+                };
+                PreparedDelivery {
+                    subscription,
+                    reference,
+                    topic: trigger.topic.to_string(),
+                    shop: trigger.shop.to_string(),
+                    event_id: event_id.to_string(),
+                    at: trigger.at,
+                    resource: resource.clone(),
+                    payload: Ok(trigger.payload.clone()),
+                    notes,
+                }
+            })
+            .collect()
+    }
+
+    /// Signs, filters, and queues deliveries prepared earlier by [`Webhooks::prepare_emit`] or
+    /// [`Webhooks::prepare_trigger_with_id`]. Runs without holding any shop or event log lock.
+    pub(crate) fn dispatch_prepared(&self, prepared: Vec<PreparedDelivery>) -> Vec<u64> {
+        prepared
+            .into_iter()
+            .map(|item| {
+                let occurrence = Occurrence {
+                    topic: &item.topic,
+                    shop: &item.shop,
+                    event_id: &item.event_id,
+                    at: item.at,
+                    resource: item.resource.as_deref(),
+                };
+                self.deliver_to(
+                    &item.subscription,
+                    item.reference,
+                    &occurrence,
+                    item.payload.as_ref(),
+                    item.notes,
+                )
             })
             .collect()
     }
@@ -428,7 +546,7 @@ impl Webhooks {
                 format: subscriptions::Format::Json,
                 // Built in the server's primary version: `lsf app webhook trigger --api-version`
                 // serves the version asked for.
-                api_version: self.versions.primary().name().to_string(),
+                api_version: self.served_versions().primary().name().to_string(),
                 created_at: trigger.at,
                 updated_at: trigger.at,
             };
@@ -499,7 +617,7 @@ impl Webhooks {
                     )
                 }),
             ),
-            None => self.versions.for_webhook(&subscription.api_version),
+            None => self.served_versions().for_webhook(&subscription.api_version),
         };
         notes.extend(note);
         let destination = resolve_uri(&subscription.uri, &self.urls);
@@ -618,6 +736,20 @@ impl Webhooks {
             | (Destination::Undeliverable { reason }, _) => self.deliveries.not_sent(new, reason),
         }
     }
+}
+
+/// A webhook delivery whose payload and subscription snapshot were captured under the shop lock
+/// for post-commit signing, filtering, and queueing.
+pub(crate) struct PreparedDelivery {
+    subscription: Subscription,
+    reference: Option<SubscriptionRef>,
+    topic: String,
+    shop: String,
+    event_id: String,
+    at: DateTime<Utc>,
+    resource: Option<String>,
+    payload: Result<Value, String>,
+    notes: Vec<String>,
 }
 
 /// What a delivery is of: an event, or a trigger.

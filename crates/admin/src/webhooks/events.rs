@@ -263,6 +263,18 @@ pub fn body(
     Value::Object(body)
 }
 
+/// Owned form of [`Outgoing`] captured under the shop lock for post-commit dispatch.
+pub(crate) struct PreparedAppEvent {
+    pub subscription: EventSubscriptionConfig,
+    pub action: String,
+    pub shop: String,
+    pub api_version: String,
+    pub resource: String,
+    pub at: DateTime<Utc>,
+    pub body: Value,
+    pub filtered_out: Option<String>,
+}
+
 /// One Event to send: what [`Webhooks::send_event`] takes.
 pub struct Outgoing<'a> {
     pub subscription: &'a EventSubscriptionConfig,
@@ -280,6 +292,20 @@ impl Webhooks {
     /// Whether the app is installed on the shop: Events, like webhooks, go to installed apps.
     pub fn installed(&self, shop: &str) -> bool {
         self.registry().is_installed(shop)
+    }
+
+    /// Signs and queues an owned [`PreparedAppEvent`] after releasing the shop lock.
+    pub(crate) fn send_prepared_event(&self, event: PreparedAppEvent) -> u64 {
+        self.send_event(Outgoing {
+            subscription: &event.subscription,
+            action: &event.action,
+            shop: &event.shop,
+            api_version: &event.api_version,
+            resource: &event.resource,
+            at: event.at,
+            body: event.body,
+            filtered_out: event.filtered_out,
+        })
     }
 
     /// Signs and queues an Event, logged under its topic (`Product`). Its id in the log.
