@@ -4,7 +4,7 @@
 //! its type when the store is built: a value Shopify would refuse is an error, with what the
 //! type takes. References are only collected here: they are resolved once every entity they can
 //! name is built.
-//! https://shopify.dev/docs/apps/build/custom-data/metafields/list-of-data-types
+//! <https://shopify.dev/docs/apps/build/custom-data/metafields/list-of-data-types>
 
 use serde_json::Value as Json;
 
@@ -110,7 +110,7 @@ const DEFINITION_SINGLE_ONLY: [&str; 7] = [
 ];
 
 /// The deprecated types, which the Admin API still creates and Liquid still renders: they
-/// "return the metafield value directly" (https://shopify.dev/docs/api/liquid/objects/metafield).
+/// "return the metafield value directly" (<https://shopify.dev/docs/api/liquid/objects/metafield>).
 /// They have no list, and "did you mean" hints never suggest them.
 pub const DEPRECATED: [&str; 3] = ["integer", "json_string", "string"];
 
@@ -231,7 +231,7 @@ pub fn all_definition_types() -> Vec<String> {
 }
 
 /// The types whose values Shopify translates: the "Translatable" column of
-/// https://shopify.dev/docs/apps/build/metafields/list-of-data-types. Numbers, booleans,
+/// <https://shopify.dev/docs/apps/build/metafields/list-of-data-types>. Numbers, booleans,
 /// measurements, money and the references other than to files are the same in every language.
 pub const TRANSLATABLE: [&str; 11] = [
     "single_line_text_field",
@@ -260,7 +260,7 @@ fn is_object_kind(kind: &str) -> bool {
 /// The value as the store keeps it, from what the data writes.
 ///
 /// The Admin API's `value` is always a string: Shopify's values are "always entered and stored
-/// as a string" (https://shopify.dev/docs/apps/build/metafields/list-of-data-types). So that a
+/// as a string" (<https://shopify.dev/docs/apps/build/metafields/list-of-data-types>). So that a
 /// value can be pasted from the API as is:
 ///
 /// - The JSON text of an object or a list (`"{\"scale_min\":\"1.0\",...}"`) is that object or

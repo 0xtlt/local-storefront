@@ -430,7 +430,13 @@ mod tests {
         for version in ApiVersion::all() {
             let sdl = decompress(version.files().schema);
             let path = root.join(format!("schemas/admin/{version}/admin.graphql"));
-            let generated = std::fs::read_to_string(&path).unwrap();
+            let Ok(generated) = std::fs::read_to_string(&path) else {
+                eprintln!(
+                    "skipped: {} is absent (excluded from packaged crates)",
+                    path.display()
+                );
+                continue;
+            };
             assert!(
                 sdl == generated,
                 "schemas/admin/{version}/admin.graphql.br is not admin.graphql: run `mise run admin:schema -- --version {version}`"

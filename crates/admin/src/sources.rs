@@ -22,7 +22,7 @@
 //!   can never reach the developer's machine or network. lsf refuses the same, or a backend (an
 //!   app under test, sometimes a third party's) could read what the machine serves locally
 //!   (an admin page, a cloud's metadata endpoint) and get it back as a theme file served on
-//!   `/cdn/…`. An address is checked once resolved ([`PublicOnly`], the resolver of every
+//!   `/cdn/…`. An address is checked once resolved (`PublicOnly`, the resolver of every
 //!   connection, redirects included: what is checked is what is connected to): the loopback,
 //!   private networks, link-local, unique-local, unspecified, multicast and reserved
 //!   addresses are refused, IPv4 and IPv6, and IPv6 addresses that embed an IPv4 one
@@ -571,7 +571,7 @@ fn value_of(value: &crate::graphql::ast::Value<'_>, variables: &Map<String, Valu
     }
 }
 
-/// Fetches `urls`, [`PARALLEL_FETCHES`] at a time, each within [`FETCH_TIMEOUT`] and all within
+/// Fetches `urls`, `PARALLEL_FETCHES` at a time, each within [`FETCH_TIMEOUT`] and all within
 /// [`REQUEST_FETCH_BUDGET`], from the addresses `options` allow: what a request does before it
 /// locks its shop. No lock is held. A URL `stubs` answers is not fetched, wherever it points.
 pub fn prefetch(urls: &[String], options: FetchOptions, stubs: &Stubs) -> Fetched {

@@ -89,7 +89,7 @@ impl Object for LineItemProperties {
 /// The cart attributes a theme and the Ajax API see: all but the private ones, whose name starts
 /// with `__`. "Private cart attributes are not available in the Liquid `cart.attributes` object
 /// or the Ajax API." The checkout and the order still have them.
-/// https://shopify.dev/docs/api/ajax/reference/cart#private-cart-attributes
+/// <https://shopify.dev/docs/api/ajax/reference/cart#private-cart-attributes>
 pub fn public_attributes(attributes: &IndexMap<String, String>) -> IndexMap<String, String> {
     attributes
         .iter()

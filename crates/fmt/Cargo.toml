@@ -1,6 +1,7 @@
 [package]
 name = "lsf-fmt"
 description = "Formats Liquid theme files the way Prettier does with Shopify's Liquid plugin"
+publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

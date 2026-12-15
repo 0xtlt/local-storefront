@@ -429,7 +429,7 @@ fn last_index(contract: &Record) -> Option<i64> {
         .filter(|max| *max > 0)
 }
 
-/// The cycle of an index, `None` below 1, past `maxCycles`, or past [`LAST_YEAR`].
+/// The cycle of an index, `None` below 1, past `maxCycles`, or past `LAST_YEAR`.
 pub fn cycle(state: &ShopState, contract: &Record, index: i64) -> Option<Cycle> {
     if index < 1 || last_index(contract).is_some_and(|last| index > last) {
         return None;

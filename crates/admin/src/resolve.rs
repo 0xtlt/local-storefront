@@ -19,7 +19,7 @@
 //!    array of a list is mapped. `metafield`/`metafields` read the owner's metafields;
 //!    `legacyResourceId`, `defaultCursor` and the `Count` of an array (`variantsCount`) are
 //!    computed.
-//! 6. Otherwise a default ([`defaults`]): `null`, or for a non-null field an empty list, `""`,
+//! 6. Otherwise a default (`defaults`): `null`, or for a non-null field an empty list, `""`,
 //!    `0`, `false`, the first enum value, an empty object. Its path goes into
 //!    `extensions.lsf.defaulted`, so that nobody mistakes it for data (an empty list or
 //!    connection too, unless lsf fills it as things happen: `SIMULATED_LISTS`).

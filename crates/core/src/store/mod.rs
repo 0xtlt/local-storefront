@@ -1040,7 +1040,7 @@ impl Metaobject {
     /// A field as a language shows it: its translation into `locale` when the entry has one,
     /// else into the base language of a regional one (`fr` for `fr-CA`), else its own value
     /// (that of the primary language). Shopify falls back so, field by field
-    /// (https://shopify.dev/docs/apps/build/markets).
+    /// (<https://shopify.dev/docs/apps/build/markets>).
     pub fn field_in(&self, key: &str, locale: &str) -> Option<Cow<'_, Metafield>> {
         let field = self.fields.get(key)?;
         let translation = |code: &str| {

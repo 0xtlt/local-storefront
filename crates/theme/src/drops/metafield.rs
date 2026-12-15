@@ -707,7 +707,7 @@ pub fn liquid_unit(kind: &str, unit: &str) -> String {
 }
 
 /// The number of a measurement as Shopify prints it: two decimals at most, without trailing
-/// zeros (https://shopify.dev/docs/api/liquid/filters/metafield_text).
+/// zeros (<https://shopify.dev/docs/api/liquid/filters/metafield_text>).
 pub fn measure(value: &Value) -> String {
     match value {
         Value::Float(f) => compact(&Value::Float((f * 100.0).round() / 100.0)),

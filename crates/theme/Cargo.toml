@@ -5,6 +5,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/lsf-theme"
+readme = "README.md"
+keywords = ["shopify", "liquid", "theme", "storefront", "renderer"]
+categories = ["template-engine", "web-programming", "development-tools::testing"]
+exclude = ["assets/platform/tests/"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = []

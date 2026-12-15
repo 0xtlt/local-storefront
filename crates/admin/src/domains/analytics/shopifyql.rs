@@ -49,7 +49,7 @@ use crate::resolve::{Obj, ShopResolver};
 use crate::state::{Record, ShopState, value};
 
 /// The metrics of the `sales` schema: name, data type, display name. Those lsf computes are in
-/// [`COMPUTED`].
+/// `COMPUTED`.
 pub const SALES_METRICS: &[(&str, &str, &str)] = &[
     (
         "acceptable_fraud_risk_rate",

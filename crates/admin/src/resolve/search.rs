@@ -1,5 +1,5 @@
-//! The `query` argument of a connection over records: [`crate::search`]'s syntax, matched
-//! against each record through a [`Searchable`] that reads the filters the connection documents
+//! The `query` argument of a connection over records: `crate::search`'s syntax, matched
+//! against each record through a `Searchable` that reads the filters the connection documents
 //! (`schemas/admin/2026-10/search.json`).
 //!
 //! A documented filter is read from the record generically, by its documented type, when its

@@ -41,7 +41,7 @@ pub fn system_translation(key: &str) -> Option<&'static str> {
 /// A number as CLDR's plural rules read it: `n` its absolute value, `i` its integer digits, `v`
 /// the number of its visible fraction digits, `f` those digits and `t` them without trailing
 /// zeros (`1.50`: `i` 1, `v` 2, `f` 50, `t` 5).
-/// https://unicode.org/reports/tr35/tr35-numbers.html#Operands
+/// <https://unicode.org/reports/tr35/tr35-numbers.html#Operands>
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Operands {
     pub n: f64,
@@ -101,7 +101,7 @@ impl Operands {
 
 /// The CLDR plural category of a number in a locale: `zero`, `one`, `two`, `few`, `many` or
 /// `other`. Covers the cardinal rules of the languages Shopify themes ship with, decimals
-/// included. https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html
+/// included. <https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html>
 pub fn plural_category(locale: &str, number: &Operands) -> &'static str {
     let language = locale
         .split(['-', '_'])

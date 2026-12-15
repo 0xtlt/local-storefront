@@ -1,6 +1,7 @@
 [package]
 name = "lsf-cli"
 description = "Run Shopify themes and apps locally, without Shopify: the storefront, a local checkout for Functions and checkout UI extensions, and a local GraphQL Admin API with webhooks, from JSON store data"
+publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

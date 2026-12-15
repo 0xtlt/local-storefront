@@ -37,11 +37,11 @@
 //!   (`fulfillment_orders/scheduled_fulfillment_order_ready`); `fulfillmentOrderReschedule`
 //!   changes when it is due (`fulfillment_orders/rescheduled`).
 //!
-//! Messages: "Invalid fulfillment order line item quantity requested." and "Fulfillment order
-//! <id> has an unfulfillable status= <status>." are quoted from community.shopify.com (they
+//! Messages: "Invalid fulfillment order line item quantity requested." and `"Fulfillment order
+//! <id> has an unfulfillable status= <status>."` are quoted from community.shopify.com (they
 //! answered `fulfillmentCreateV2`); "Fulfillment order is not in cancelable request state and
-//! can’t be canceled." and "Expected fulfillment order status to be scheduled but it was
-//! <status>." too. The others are lsf's wording.
+//! can’t be canceled." and `"Expected fulfillment order status to be scheduled but it was
+//! <status>."` too. The others are lsf's wording.
 
 use serde_json::{Value, json};
 

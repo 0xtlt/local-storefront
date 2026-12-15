@@ -1213,7 +1213,7 @@ pub(super) fn remove_draft(state: &mut ShopState, id: &str, record: &Record) {
 }
 
 /// The subject and the text of a draft order's invoice email: the email's own when given, else
-/// lsf's wording of Shopify's template ("Invoice #D1 from <shop>", as `draftOrderInvoicePreview`'s
+/// lsf's wording of Shopify's template (`"Invoice #D1 from <shop>"`, as `draftOrderInvoicePreview`'s
 /// example shows it).
 pub(super) fn invoice_text(
     state: &ShopState,

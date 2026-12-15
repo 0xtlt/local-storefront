@@ -30,7 +30,7 @@ fn metaobject_template(kind: &str) -> TemplateName {
 
 /// Whether the entries of a metaobject type have a page: on Shopify, when the definition has
 /// the "online store" capability, which is what a theme's `templates/metaobject/<type>.json`
-/// is for. https://shopify.dev/docs/storefronts/themes/architecture/templates/metaobject
+/// is for. <https://shopify.dev/docs/storefronts/themes/architecture/templates/metaobject>
 pub fn has_metaobject_page(theme: &Theme, kind: &str) -> bool {
     template_exists(theme, &metaobject_template(kind))
 }

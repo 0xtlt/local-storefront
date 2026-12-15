@@ -11,7 +11,7 @@
 //! - [`companies`]: companies and their locations, addresses and tax settings;
 //! - [`contacts`]: company contacts, the main contact, and the roles contacts have at locations.
 //!
-//! [`queries`] has the custom resolvers, sort keys and search filters of the family.
+//! `queries` has the custom resolvers, sort keys and search filters of the family.
 
 pub mod addresses;
 pub mod companies;

@@ -23,6 +23,13 @@ fn the_reference_is_up_to_date() {
         std::fs::write(&path, &expected).expect("write the reference");
         return;
     }
+    if !path.exists() {
+        eprintln!(
+            "skipped: {} is absent outside the workspace",
+            path.display()
+        );
+        return;
+    }
     let actual = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(
         actual == expected,

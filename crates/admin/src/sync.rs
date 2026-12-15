@@ -2902,9 +2902,16 @@ mod tests {
     #[test]
     fn the_whole_store_projected_from_the_seed_is_the_store() {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let app_dir = manifest.join("../app/tests/fixtures/app");
+        if !app_dir.exists() {
+            eprintln!(
+                "skipped: {} is absent outside the workspace",
+                app_dir.display()
+            );
+            return;
+        }
         let fixtures = manifest.join("tests/fixtures");
-        let app = crate::app_config::AdminApp::load(&manifest.join("../app/tests/fixtures/app"))
-            .expect("the fixture app");
+        let app = crate::app_config::AdminApp::load(&app_dir).expect("the fixture app");
         for (source, app) in [
             (DataSource::Directory(fixtures.join("rich")), Some(&app)),
             (DataSource::Demo, None),
