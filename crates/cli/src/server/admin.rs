@@ -11,7 +11,6 @@ use lsf_admin::api::{AdminApi, AdminOptions, HttpRequest, ThrottleSetting};
 use lsf_admin::auth::SecretSource;
 use lsf_admin::domains::app::code_discounts;
 use lsf_admin::domains::checkouts;
-use lsf_admin::state::ShopState;
 use lsf_admin::version::Served;
 use lsf_admin::webhooks::DeliveryOptions;
 use lsf_core::Store;
@@ -323,9 +322,9 @@ pub fn route(state: &ServerState, incoming: &Incoming) -> Option<Reply> {
 /// for a cart that had nothing, `carts/update` after (see `lsf_admin::domains::checkouts`).
 /// Nothing without the Admin API.
 pub fn record_cart(state: &ServerState, token: &str, session: &lsf_core::Session) {
-    if state.admin.is_none() {
+    let Some(admin) = &state.admin else {
         return;
-    }
+    };
     let lines: Vec<checkouts::CartLine> = session
         .cart_lines
         .iter()
@@ -343,15 +342,15 @@ pub fn record_cart(state: &ServerState, token: &str, session: &lsf_core::Session
         attributes: &attributes,
         lines: &lines,
     };
-    change_default_shop(state, |shop| checkouts::record_cart(shop, &cart));
+    admin.api.record_cart(&cart);
 }
 
 /// What the local checkout computed, reported to the default shop of the Admin API:
 /// `checkouts/create` the first time, `checkouts/update` when it changed.
 pub fn record_checkout(state: &ServerState, checkout: &checkouts::Checkout) {
-    change_default_shop(state, |shop| {
-        checkouts::record_checkout(shop, checkout);
-    });
+    if let Some(admin) = &state.admin {
+        admin.api.record_checkout(checkout);
+    }
 }
 
 /// The code discounts of Shopify's own types of the default shop (`DiscountCodeBasic`,
@@ -369,8 +368,7 @@ pub fn code_discounts(
     };
     let mut discounts: Vec<lsf_app::checkout::CodeDiscountConfig> = admin
         .api
-        .with_default_shop(|shop| code_discounts::for_checkout(shop, buyer))
-        .unwrap_or_default()
+        .code_discounts(buyer)
         .into_iter()
         .map(Into::into)
         .collect();
@@ -399,15 +397,8 @@ pub fn code_discounts(
 
 /// The order of a checkout was placed: the checkout is completed (`checkouts/update`).
 pub fn complete_checkout(state: &ServerState, cart_token: &str, generation: u64) {
-    change_default_shop(state, |shop| {
-        checkouts::complete_checkout(shop, cart_token, generation)
-    });
-}
-
-/// Changes the default shop of the Admin API. Nothing without the Admin API.
-fn change_default_shop(state: &ServerState, change: impl FnOnce(&mut ShopState)) {
     if let Some(admin) = &state.admin {
-        admin.api.change_shop(&admin.api.default_shop(), change);
+        admin.api.complete_checkout(cart_token, generation);
     }
 }
 

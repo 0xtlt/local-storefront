@@ -4,8 +4,10 @@
 //! customers of the store data rather than Shopify's examples. A topic whose type the shop has
 //! no record of falls back to the built-in sample of [`samples::fixed`].
 
+use lsf_core::Store;
 use serde_json::{Value, json};
 
+use crate::app_config::AdminApp;
 use crate::state::{Record, ShopState};
 use crate::webhooks::payload::{self, DELETED_AT, Lookup, PREVIOUS_ACCESS_SCOPES, Records};
 use crate::webhooks::samples::{self, Sample, Samples};
@@ -189,6 +191,14 @@ fn representative(shop: &ShopState, topic: &str) -> Option<Record> {
 /// The samples of a shop seeded from the store data: what `lsf app webhook trigger` builds its
 /// payloads from.
 pub struct ShopSamples(pub ShopState);
+
+impl ShopSamples {
+    /// Seeds a shop from `store` and `app` to build representative webhook payloads without
+    /// exposing [`ShopState`] to callers.
+    pub fn seeded(store: &Store, app: Option<&AdminApp>) -> ShopSamples {
+        ShopSamples(ShopState::seeded(store, app))
+    }
+}
 
 impl Samples for ShopSamples {
     fn shop(&self) -> String {

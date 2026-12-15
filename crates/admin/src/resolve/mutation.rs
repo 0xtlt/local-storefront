@@ -306,10 +306,6 @@ pub const INTERNAL_SERVER_ERROR: &str = "INTERNAL_SERVER_ERROR";
 /// `extensions.code` and `requestId`, as shopify.dev's "Status and error codes" shows them),
 /// with what went wrong in `extensions.lsf.panic`. The shop is put back as it was before the
 /// mutation.
-pub fn internal_error(panic: &(dyn std::any::Any + Send)) -> FieldError {
-    internal_error_with_id(panic, crate::webhooks::sign::new_id())
-}
-
 pub(super) fn internal_error_with_id(panic: &(dyn std::any::Any + Send), id: String) -> FieldError {
     let what = panic
         .downcast_ref::<&str>()

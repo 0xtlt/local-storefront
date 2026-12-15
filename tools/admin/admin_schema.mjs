@@ -21,7 +21,7 @@
 //
 // `--version <v>` writes the files of another version (default: lsf-admin's default version).
 // `--introspection <file>` also writes the whole introspection, in the shape of the fixture, to
-// <file>: `LSF_ADMIN_INTROSPECTION=<file> cargo test -p lsf-app --test introspection` then
+// <file>: `LSF_ADMIN_INTROSPECTION=<file> cargo test -p lsf-admin --test introspection` then
 // compares every type of it with what lsf answers.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";

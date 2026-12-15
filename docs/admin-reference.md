@@ -87,7 +87,7 @@ say. To point a backend at it, get its tokens, receive its webhooks and test it,
 
 Every mutation of the versions lsf serves (2026-10, and [2027-01](admin.md#api-versions) when
 asked) is simulated, and every query answered (`GET /__lsf/admin` lists the mutations,
-`mutations`; for contributors, `crates/app/tests/coverage.rs` fails when a version brings one
+`mutations`; for contributors, `crates/admin/tests/coverage.rs` fails when a version brings one
 that is not). Simulated means:
 
 - **Checked as Shopify checks**: the input is validated, and what is wrong answers the

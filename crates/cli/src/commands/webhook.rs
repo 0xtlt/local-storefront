@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use chrono::Utc;
 use lsf_admin::api::samples::ShopSamples;
-use lsf_admin::state::ShopState;
 use lsf_admin::version::ApiVersion;
 use lsf_admin::webhooks::samples::Samples;
 use lsf_admin::webhooks::subscriptions::{is_local_http, off_machine_with};
@@ -142,7 +141,7 @@ fn sample_records(
         return Err("the store data has errors (see above)".to_string());
     }
     let admin_app = app.map(lsf_admin::app_config::AdminApp::from);
-    Ok(ShopSamples(ShopState::seeded(&store, admin_app.as_ref())))
+    Ok(ShopSamples::seeded(&store, admin_app.as_ref()))
 }
 
 /// What to do about a subscription that leads off this machine: the command starts no server.

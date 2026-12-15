@@ -262,6 +262,82 @@ fn a_request_waits_for_the_tokens_a_request_before_it_changed() {
     assert_eq!(status, 401, "{answer}");
 }
 
+/// An in-process `OpContext::all_scopes()` mutation arriving after an HTTP request unlocked the
+/// shop but before its auth effects reached `Tokens` waits for `auth_pending == 0`: otherwise
+/// the in-process request would update tokens first and the paused HTTP request would overwrite
+/// them with its older scope list, resurrecting a revoked scope.
+#[test]
+fn in_process_request_waits_for_pending_auth_effects_before_revoking_scopes() {
+    let api = platform_api();
+    let token = api.token(&api.default_shop());
+    let other = api.clone();
+    let (sender, received) = std::sync::mpsc::channel();
+    api.at_next(super::admin::Hook::Unlocked, move || {
+        std::thread::spawn(move || {
+            let answer = other.execute(
+                &super::OpContext::all_scopes(),
+                r#"mutation { appRevokeAccessScopes(scopes: ["read_discounts"]) { revoked { handle } userErrors { message } } }"#,
+                serde_json::Map::new(),
+            );
+            let _ = sender.send(answer);
+        });
+        // Give the in-process request time to reach the shop lock while Request A is paused.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    });
+
+    let (status_a, answer_a) = graphql(
+        &api,
+        &token,
+        r#"mutation { appRevokeAccessScopes(scopes: ["write_customers"]) { revoked { handle } userErrors { message } } }"#,
+    );
+    assert_eq!(status_a, 200, "{answer_a}");
+    assert_eq!(
+        answer_a["data"]["appRevokeAccessScopes"]["userErrors"],
+        json!([]),
+        "{answer_a}"
+    );
+    assert_eq!(
+        answer_a["data"]["appRevokeAccessScopes"]["revoked"],
+        json!([{"handle": "write_customers"}]),
+        "{answer_a}"
+    );
+
+    let response_b = received
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the in-process request answers")
+        .expect("in-process revoke succeeds");
+    assert_eq!(
+        response_b.body["data"]["appRevokeAccessScopes"]["userErrors"],
+        json!([]),
+        "{}",
+        response_b.body
+    );
+    assert_eq!(
+        response_b.body["data"]["appRevokeAccessScopes"]["revoked"],
+        json!([{"handle": "read_discounts"}]),
+        "{}",
+        response_b.body
+    );
+
+    // Both revocations must remain effective on subsequent HTTP token requests.
+    let (status, discounts) = graphql(&api, &token, "{ discountNodes(first: 1) { nodes { id } } }");
+    assert_eq!(status, 200, "{discounts}");
+    assert_eq!(
+        discounts["errors"][0]["extensions"]["code"], "ACCESS_DENIED",
+        "read_discounts must not be resurrected: {discounts}"
+    );
+    let (status, customer) = graphql(
+        &api,
+        &token,
+        r#"mutation { customerCreate(input: {email: "denied@example.com"}) { customer { id } } }"#,
+    );
+    assert_eq!(status, 200, "{customer}");
+    assert_eq!(
+        customer["errors"][0]["extensions"]["code"], "ACCESS_DENIED",
+        "write_customers must remain revoked: {customer}"
+    );
+}
+
 /// A server on the loopback that answers each request with `body` after `delay`: its URL.
 #[cfg(feature = "network")]
 fn slow_source(delay: std::time::Duration, body: &'static str) -> String {

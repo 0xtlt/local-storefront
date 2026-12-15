@@ -1285,7 +1285,7 @@ impl ShopResolver<'_> {
             // One webhook per topic and record of this mutation (`ShopState::merge_events_from`).
             let start = self.state.event_count();
             // The mutation and what follows it are one change: a panic in either puts the shop
-            // back as it was before the mutation (`mutation::internal_error`).
+            // back as it was before the mutation (`mutation::internal_error_with_id`).
             let savepoint = self.state.savepoint();
             let mut output = mutation::run(self, ctx);
             let (webhooks, shop) = (self.webhooks, self.state.domain().to_string());

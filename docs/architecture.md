@@ -8,14 +8,16 @@ a Shopify app. The command line puts them together.
 crates/core      lsf-core       the store data, and what the storefront and the app both need of it
 crates/liquid    lsf-liquid     the Liquid language: no knowledge of Shopify
 crates/theme     lsf-theme      Shopify's storefront on Liquid: objects, filters, tags, rendering
-crates/app       lsf-app        a Shopify app: its checkout, its Admin API (GraphQL, 2026-10) and webhooks
+crates/admin     lsf-admin      the local Shopify Admin API (GraphQL, 2026-10), OAuth, webhooks and Partner API
+crates/app       lsf-app        a Shopify app: its checkout, Functions, UI extensions and config
 crates/fmt       lsf-fmt        the formatter of `lsf fmt`: a source in, a source out
 crates/cli       lsf-cli        the command line and the HTTP server: the `lsf` binary
 ```
 
-`lsf-theme` uses `lsf-liquid` and `lsf-core`; `lsf-app` uses `lsf-core` alone, so that neither
-it nor `lsf-core` builds Liquid or the renderer, and `lsf-theme` builds no Wasm runtime.
-`lsf-cli` uses them all.
+`lsf-theme` uses `lsf-liquid` and `lsf-core`; `lsf-admin` uses `lsf-core` alone (no Liquid, no
+Wasm runtime, no JS bundler); `lsf-app` uses `lsf-core` and `lsf-admin`, so neither it nor
+`lsf-core` builds Liquid or the renderer, and `lsf-theme` builds no Wasm runtime. `lsf-cli` uses
+them all.
 
 ## `lsf-liquid`: the language
 

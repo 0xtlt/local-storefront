@@ -311,6 +311,7 @@ impl Documented {
     /// Whether `filter` (`title`, `metafields.custom.on_sale`) is one `field` of `type_name`
     /// documents; a `{placeholder}` of a documented name stands for one segment. Field names are
     /// case-sensitive, as in Shopify's search syntax.
+    #[cfg(test)]
     pub fn is_documented(&self, type_name: &str, field: &str, filter: &str) -> bool {
         self.filters(type_name, field).is_some_and(|filters| {
             filters.iter().any(|(name, _)| {
@@ -328,11 +329,13 @@ impl Documented {
 
 /// [`Documented::filters`] of the default version: what code that does not know the version of
 /// its request asks. The resolver asks the filters of its request's version.
+#[cfg(test)]
 pub fn documented_filters(type_name: &str, field: &str) -> Option<&'static [(String, String)]> {
     for_version(ApiVersion::default_version()).filters(type_name, field)
 }
 
 /// [`Documented::is_documented`] of the default version.
+#[cfg(test)]
 pub fn is_documented_filter(type_name: &str, field: &str, filter: &str) -> bool {
     for_version(ApiVersion::default_version()).is_documented(type_name, field, filter)
 }

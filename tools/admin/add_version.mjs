@@ -63,7 +63,7 @@ Left to do, in code (crates/admin/docs/admin/design.md, "Add a version"):
   2. For each field, enum value or payload above that ${version} reads differently from the records,
      an Adapter in crates/admin/src/version/adapt.rs (a removed field or mutation needs none: the schema refuses it).
   3. Add to ALL_SCOPES (crates/admin/src/auth/scopes.rs) what the test of every scope names.
-  4. cargo test -p lsf-app: the payload test compares the builders with the examples of ${version}.`);
+  4. cargo test -p lsf-admin: the payload test compares the builders with the examples of ${version}.`);
 
 /** What differs between two introspections: types, fields, arguments, input fields, enum values. */
 function differences(before, after) {
