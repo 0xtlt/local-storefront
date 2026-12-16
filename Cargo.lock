@@ -2317,7 +2317,7 @@ dependencies = [
 
 [[package]]
 name = "lsf-admin"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",
@@ -2340,7 +2340,7 @@ dependencies = [
 
 [[package]]
 name = "lsf-app"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "brotli",
  "chrono",
@@ -2366,7 +2366,7 @@ dependencies = [
 
 [[package]]
 name = "lsf-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "axum",
  "blake3",
@@ -2405,7 +2405,7 @@ dependencies = [
 
 [[package]]
 name = "lsf-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2423,7 +2423,7 @@ dependencies = [
 
 [[package]]
 name = "lsf-fmt"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "oxc",
  "oxc_formatter",
@@ -2433,7 +2433,7 @@ dependencies = [
 
 [[package]]
 name = "lsf-liquid"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2446,7 +2446,7 @@ dependencies = [
 
 [[package]]
 name = "lsf-theme"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "blake3",
  "chrono",

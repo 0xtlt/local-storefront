@@ -41,7 +41,7 @@ image-probe = ["lsf-core/image-probe"]
 [dependencies]
 # Keep version in sync with [workspace.package] on release bumps (Cargo cannot disable default
 # features on an inherited workspace dependency that has default features enabled).
-lsf-core = { path = "../core", version = "0.4.0", default-features = false }
+lsf-core = { path = "../core", version = "0.4.1", default-features = false }
 indexmap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

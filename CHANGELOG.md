@@ -3,6 +3,44 @@
 What changed in each version of `lsf`, for someone who uses it. The section of a version is
 what its [GitHub release](https://github.com/0xtlt/local-storefront/releases) says.
 
+## 0.4.1 - 2026-12-16
+
+Startup latency, binary size, and dependency-footprint improvements for embedded `lsf-core` and
+`lsf-admin` consumers (#381, #382). Fully SemVer-compatible with `0.4.0` (all new Cargo features
+are enabled by default, all API additions are strictly additive, and `rust-version = "1.97"` is
+unchanged).
+
+### Added
+
+- **Modular, default-on Cargo features for `lsf-core` and `lsf-admin`** (#382). Embedders that opt
+  out with `default-features = false` can trim unused dependencies and assets while default
+  features preserve `0.4.0` behavior:
+  - `lsf-core` (`default = ["validation", "image-probe"]`): `validation` gates `schemars`,
+    `jsonschema`, `store::validate`, `store::docs`, and metafield definition schema checks;
+    `image-probe` gates `image` dimension probing in `store::load`. Disabling default features
+    removes 79 unique crates (-52.7%).
+  - `lsf-admin` (`default = ["network", "embedded-ui", "webhooks", "rc-version", "validation",
+    "image-probe"]`): adds `webhooks` (delivery, subscriptions, HMAC signing, webhook mutations,
+    and `/__lsf/webhooks/*`), `rc-version` (embedded `2027-01` RC Admin and Partner schemas and
+    `ApiVersion::V2027_01`), and forwards `validation` and `image-probe` from `lsf-core` while
+    keeping `AdminApi::execute`, `EventLog`, `AdminClock`, `ShopView`, `OpContext`, `StoreSync`,
+    `create_shop`, `reset`, and `load_fixture` available with `default-features = false` (-70
+    unique crates, -6.27 MiB / -28.7% stripped release binary size).
+- **Opt-out JSON Schema validation helpers in `lsf-core`** (#382). Added
+  `Store::from_json_unchecked()`, `Store::load_unchecked()`, and `lsf_core::load_unchecked()` to
+  skip first-call `OnceLock` JSON Schema validator compilation for trusted valid JSON (~4.5 ms to
+  ~0.10 ms, ~46x faster) without changing `LoadOptions`.
+
+### Changed
+
+- **Compile-time pre-parsed embedded GraphQL schemas in `lsf-admin`** (#381). Replaced runtime
+  Brotli decompression and SDL parsing in `lsf_admin::schema::for_version()` and
+  `lsf_admin::partner::schema_for()` with a build-time string-interned, field-granular delta
+  binary format compressed with pure-Rust `lz4_flex` (`forbid(unsafe_code)`). Cuts cold-start
+  schema loading from ~22.8 ms to ~3.1 ms (7.3x faster), reduces embedded schema size (932.9 KB
+  vs 950.4 KB) and stripped binary size (-290 KB), and drops `brotli` from `lsf-admin` runtime
+  dependencies while keeping `Schema::parse` public and decoded schemas identical.
+
 ## 0.4.0 - 2026-12-15
 
 Embeddable Rust crates for Liquid rendering, store data, storefront themes, and the local Shopify
