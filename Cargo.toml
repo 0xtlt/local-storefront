@@ -5,7 +5,7 @@ members = ["crates/liquid", "crates/core", "crates/theme", "crates/fmt", "crates
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
@@ -13,11 +13,11 @@ repository = "https://github.com/0xtlt/local-storefront"
 homepage = "https://github.com/0xtlt/local-storefront"
 
 [workspace.dependencies]
-lsf-liquid = { path = "crates/liquid", version = "0.4.0" }
-lsf-core = { path = "crates/core", version = "0.4.0" }
-lsf-theme = { path = "crates/theme", version = "0.4.0" }
+lsf-liquid = { path = "crates/liquid", version = "0.4.1" }
+lsf-core = { path = "crates/core", version = "0.4.1" }
+lsf-theme = { path = "crates/theme", version = "0.4.1" }
 lsf-fmt = { path = "crates/fmt" }
-lsf-admin = { path = "crates/admin", version = "0.4.0" }
+lsf-admin = { path = "crates/admin", version = "0.4.1" }
 lsf-app = { path = "crates/app" }
 
 base64 = "0.23"
