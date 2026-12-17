@@ -1,6 +1,28 @@
-# local-storefront
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/header-dark.png">
+    <img alt="local-storefront" src="assets/brand/header-light.png" width="560" height="84">
+  </picture>
+</p>
 
-Run Shopify themes and Shopify apps on your machine, without Shopify.
+<h3 align="center">Run Shopify themes and apps locally. Without Shopify.</h3>
+
+<p align="center">Type <code>npx local-storefront serve</code> in your theme, or <code>app dev</code> for your app.</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/local-storefront"><img alt="npm: local-storefront" src="https://img.shields.io/npm/v/local-storefront?style=flat&label=npm&labelColor=0d1117&color=0d9488"></a>&nbsp;
+  <a href="https://github.com/0xtlt/local-storefront/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/0xtlt/local-storefront?style=flat&label=release&labelColor=0d1117&color=1f2430"></a>&nbsp;
+  <a href="#other-ways-to-install"><img alt="Platforms: macOS · Linux · Windows" src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-x64%20%C2%B7%20arm64-1f2430?style=flat&labelColor=0d1117"></a>&nbsp;
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-1f2430?style=flat&labelColor=0d1117"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
+  <a href="#themes">Themes</a> &nbsp;·&nbsp;
+  <a href="#apps">Apps</a> &nbsp;·&nbsp;
+  <a href="#commands">Commands</a> &nbsp;·&nbsp;
+  <a href="#documentation">Docs</a>
+</p>
 
 local-storefront reads your theme, your app and a few JSON files of store data. From them it
 serves the storefront, the checkout of your app and a local Admin API. There is no development
