@@ -3,6 +3,38 @@
 What changed in each version of `lsf`, for someone who uses it. The section of a version is
 what its [GitHub release](https://github.com/0xtlt/local-storefront/releases) says.
 
+## 0.5.0 - 2026-12-22
+
+`lsf-liquid` adds opt-in controls for applications that embed Liquid (#384). By default,
+the renderer keeps its 1:1 Shopify parity and `lsf` behavior is unchanged.
+
+### Breaking changes
+
+- **Exhaustive matches on `ErrorKind` need three new arms** for `OutputLimitExceeded`,
+  `StringLimitExceeded` and `MemoryLimitExceeded`. This source compatibility change is why
+  the workspace moves from `0.4.1` to `0.5.0`.
+
+### Added
+
+- **Render limits in bytes.** Pass a budget to `ContextBuilder::limits` to cap rendered output
+  (`max_output_bytes`), intermediate strings and captures (`max_string_bytes`), and cumulative
+  render memory (`max_memory_bytes`). Existing `RenderLimits { score, time }` literals still work.
+- **HTML auto-escaping.** `auto_escape(true)` escapes interpolated text and quoted attribute
+  values. Host code can mark trusted markup with `SafeHtml`, an `Object` wrapper.
+- **Strict errors and diagnostics.** `ErrorMode::Strict` stops rendering at the first error.
+  In either mode, `collect_diagnostics(true)` records errors and warnings, including suppressed
+  errors, in `ctx.diagnostics()`.
+- **Public AST traversal.** `ast::walk` visits every branch during parsing and returns a
+  reusable template.
+- **Fixed clock.** `fixed_now` lets callers supply the same instant for every read of `now`
+  and `today`, including in partials.
+
+### Fixed
+
+- **Render deadlines in heavy filters.** `replace` checks the deadline even when
+  back-references expand to empty strings. `strip_html` now runs in linear time and checks
+  the deadline as it scans.
+
 ## 0.4.1 - 2026-12-16
 
 Startup latency, binary size, and dependency-footprint improvements for embedded `lsf-core` and
