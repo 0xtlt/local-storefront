@@ -120,6 +120,12 @@ impl Context {
         self.shared().budget.checked
     }
 
+    /// Whether long-running filters should check the clock between operations.
+    #[inline]
+    pub(crate) fn checks_deadline(&self) -> bool {
+        self.checked() && self.shared().budget.config.limits.time.is_some()
+    }
+
     #[inline]
     pub(crate) fn guarded(&self) -> bool {
         self.shared().guarded

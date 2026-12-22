@@ -839,15 +839,14 @@ impl Context {
         if !self.budget_exceeded() {
             return None;
         }
-        Some(
-            self.shared
-                .errors
-                .lock()
-                .ok()?
-                .last()
-                .cloned()
-                .unwrap_or_else(Error::resource_limit),
-        )
+        // A host tag may report another error after its body stopped. In inline
+        // mode, earlier non-fatal diagnostics do not count as failures.
+        let errors = self.shared.errors.lock().ok()?;
+        let first = match self.error_mode() {
+            ErrorMode::Strict => errors.first(),
+            ErrorMode::Inline => errors.iter().find(|error| error.kind.is_limit()),
+        };
+        Some(first.cloned().unwrap_or_else(Error::resource_limit))
     }
 
     /// The errors rendered so far, across this context and its sub-contexts.

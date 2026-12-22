@@ -584,55 +584,71 @@ fn rstrip(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     Ok(Value::str(text))
 }
 
-/// Removes every `open ... close` span (case-sensitive, non-greedy, across lines).
-fn remove_spans(input: &str, open: &str, close: &str) -> String {
+/// Remove the leftmost complete span at each step. All openers start with '<'.
+fn remove_spans<const N: usize>(
+    input: &str,
+    spans: [(&str, &str); N],
+    find: &mut impl FnMut(&str, &str) -> Result<Option<usize>>,
+) -> Result<String> {
     let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find(open) {
-        match rest[start + open.len()..].find(close) {
-            Some(end) => {
-                out.push_str(&rest[..start]);
-                rest = &rest[start + open.len() + end + close.len()..];
+    let mut exhausted = [false; N];
+    let mut keep = 0;
+    let mut cursor = 0;
+    while let Some(offset) = find(&input[cursor..], "<")? {
+        let start = cursor + offset;
+        cursor = start + 1;
+        for (i, (open, close)) in spans.iter().enumerate() {
+            if exhausted[i] || !input[start..].starts_with(open) {
+                continue;
             }
-            None => break,
+            let body = start + open.len();
+            if let Some(end) = find(&input[body..], close)? {
+                out.push_str(&input[keep..start]);
+                cursor = body + end + close.len();
+                keep = cursor;
+            } else {
+                // A failed search rules out every later opener of this kind.
+                // Each kind can therefore scan the remaining suffix only once.
+                exhausted[i] = true;
+            }
+            break;
         }
     }
-    out.push_str(rest);
-    out
+    out.push_str(&input[keep..]);
+    Ok(out)
 }
 
-/// `STRIP_HTML_BLOCKS` then `STRIP_HTML_TAGS`.
-pub(crate) fn strip_html_str(input: &str) -> String {
-    // The three block patterns are alternatives of one regex: at each position the first one
-    // that matches wins, so they have to be removed in a single left-to-right pass.
+/// `STRIP_HTML_BLOCKS` then `STRIP_HTML_TAGS`. Removing a block can join two
+/// fragments of a tag, so the second pass must see the result of the first.
+fn strip_html_str(
+    input: &str,
+    mut find: impl FnMut(&str, &str) -> Result<Option<usize>>,
+) -> Result<String> {
     let blocks = [
         ("<script", "</script>"),
         ("<!--", "-->"),
         ("<style", "</style>"),
     ];
-    let mut without_blocks = String::with_capacity(input.len());
-    let mut rest = input;
-    'outer: while !rest.is_empty() {
-        let next = blocks
-            .iter()
-            .filter_map(|(open, close)| {
-                let start = rest.find(open)?;
-                let end = rest[start + open.len()..].find(close)?;
-                Some((start, start + open.len() + end + close.len()))
-            })
-            .min_by_key(|(start, _)| *start);
-        match next {
-            Some((start, end)) => {
-                without_blocks.push_str(&rest[..start]);
-                rest = &rest[end..];
+    let without_blocks = remove_spans(input, blocks, &mut find)?;
+    remove_spans(&without_blocks, [("<", ">")], &mut find)
+}
+
+fn strip_html_timed(input: &str, ctx: &Context) -> Result<String> {
+    // Count positions across searches, including long unterminated blocks.
+    // All delimiters are ASCII, so matches always land on UTF-8 boundaries.
+    let mut steps = 0usize;
+    strip_html_str(input, |text, pattern| {
+        for (i, window) in text.as_bytes().windows(pattern.len()).enumerate() {
+            steps = steps.wrapping_add(1);
+            if steps.is_multiple_of(4096) {
+                ctx.check_time()?;
             }
-            None => {
-                without_blocks.push_str(rest);
-                break 'outer;
+            if window == pattern.as_bytes() {
+                return Ok(Some(i));
             }
         }
-    }
-    remove_spans(&without_blocks, "<", ">")
+        Ok(None)
+    })
 }
 
 fn strip_html(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
@@ -641,7 +657,12 @@ fn strip_html(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     if ctx.checked() {
         ctx.charge_memory(s.len().saturating_mul(2))?;
     }
-    ctx.string_value(strip_html_str(&s))
+    let stripped = if ctx.checks_deadline() {
+        strip_html_timed(&s, ctx)?
+    } else {
+        strip_html_str(&s, |text, pattern| Ok(text.find(pattern)))?
+    };
+    ctx.string_value(stripped)
 }
 
 fn strip_newlines(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
@@ -699,6 +720,8 @@ fn expand_replacement(
                 chars.next();
             }
             Some('1'..='9' | '+') => {
+                // Empty groups still cost a step for every match.
+                write("")?;
                 chars.next();
             }
             Some('k') => {
@@ -784,9 +807,24 @@ fn replace_with(
     }
     // A replacement may expand to the prefix or suffix at *each* match.
     let mut out = String::new();
-    substitute(&input, &pattern, &replacement, first_only, |text| {
+    let mut append = |text: &str| {
+        if text.is_empty() {
+            return Ok(());
+        }
         ctx.append_string(&mut out, text)
-    })?;
+    };
+    if ctx.checks_deadline() {
+        let mut writes = 0usize;
+        substitute(&input, &pattern, &replacement, first_only, |text| {
+            writes = writes.wrapping_add(1);
+            if writes.is_multiple_of(1024) {
+                ctx.check_time()?;
+            }
+            append(text)
+        })?;
+    } else {
+        substitute(&input, &pattern, &replacement, first_only, append)?;
+    }
     ctx.string_value(out)
 }
 
@@ -930,11 +968,32 @@ mod tests {
 
     #[test]
     fn strips_html() {
-        assert_eq!(strip_html_str("<p>a <b>b</b></p>"), "a b");
-        assert_eq!(
-            strip_html_str("a<script>x</script>b<!-- c -->d<style>e</style>f"),
-            "abdf"
-        );
+        let ctx = Context::builder(Environment::standard_arc()).build();
+        for (input, expected) in [
+            ("<p>a <b>b</b></p>", "a b"),
+            ("a<script>x</script>b<!-- c -->d<style>e</style>f", "abdf"),
+            ("é<script>a<!--x-->b<style>c</style>", "éab"),
+            ("x<style><!--</style>y-->z", "xy-->z"),
+            ("a<b<!--x-->c>d<e", "ad<e"),
+        ] {
+            let stripped = strip_html_str(input, |s, pattern| Ok(s.find(pattern))).unwrap();
+            assert_eq!(stripped, expected);
+            assert_eq!(strip_html_timed(input, &ctx).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn strip_html_checks_time_during_short_and_long_searches() {
+        let ctx = Context::builder(Environment::standard_arc())
+            .limits(crate::RenderLimits {
+                time: Some(std::time::Duration::ZERO),
+                ..Default::default()
+            })
+            .build();
+        for input in ["<!---->".repeat(4096), "<script>".repeat(4096)] {
+            let error = strip_html_timed(&input, &ctx).unwrap_err();
+            assert_eq!(error.kind, crate::ErrorKind::ResourceLimit);
+        }
     }
 
     #[test]

@@ -266,3 +266,37 @@ impl Template {
         ctx.template_name = previous;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ErrorMode;
+
+    #[test]
+    fn try_render_returns_the_body_failure_before_the_host_tag_error() {
+        struct Wrapper(BlockBody);
+
+        impl Tag for Wrapper {
+            fn render(&self, ctx: &mut Context, out: &mut String) -> Result<()> {
+                self.0.render(ctx, out);
+                Err(Error::standard("wrapper failed"))
+            }
+        }
+
+        let mut env = Environment::standard();
+        env.register_tag("wrapper", |parser, _| {
+            Ok(Box::new(Wrapper(parser.parse_block("wrapper")?)))
+        });
+        let template = Template::parse(
+            &env,
+            "{% wrapper %}\n{{ 1 | divided_by: 0 }}\n{% endwrapper %}",
+        )
+        .unwrap();
+        let mut ctx = Context::builder(Arc::new(env))
+            .error_mode(ErrorMode::Strict)
+            .build();
+        let error = template.try_render(&mut ctx).unwrap_err();
+        assert_eq!((error.kind, error.line), (ErrorKind::ZeroDivision, Some(2)));
+        assert_eq!(ctx.errors()[1].message, "wrapper failed");
+    }
+}

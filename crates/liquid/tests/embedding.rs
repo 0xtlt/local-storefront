@@ -67,6 +67,41 @@ fn deadlines_do_not_require_4096_points() {
     assert!(start.elapsed() < Duration::from_secs(1));
 }
 
+fn example_budget() -> RenderBudget {
+    RenderLimits {
+        score: 100_000,
+        time: Some(Duration::from_millis(50)),
+    }
+    .max_output_bytes(256 * 1024)
+    .max_string_bytes(64 * 1024)
+    .max_memory_bytes(4 * 1024 * 1024)
+}
+
+#[test]
+fn empty_back_references_still_check_the_deadline() {
+    let source = r#"{% assign a = 'aaaa' %}{% for i in (1..14) %}{% assign a = a | append: a %}{% endfor %}
+{% assign r = '\1' %}{% for i in (1..15) %}{% assign r = r | append: r %}{% endfor %}
+{{ a | replace: 'a', r }}"#;
+    let start = Instant::now();
+    let error = limited(source, example_budget()).unwrap_err();
+    let elapsed = start.elapsed();
+    assert_eq!(error.kind, ErrorKind::ResourceLimit);
+    assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
+}
+
+#[test]
+fn strip_html_handles_repeated_comments_within_the_budget() {
+    let env = Environment::standard_arc();
+    let template = Template::parse(&env, "{{ html | strip_html }}").unwrap();
+    let comment = "<!---->";
+    let count = (64 * 1024 - 2) / comment.len();
+    let mut ctx = Context::builder(env)
+        .assign("html", format!("a{}b", comment.repeat(count)))
+        .limits(example_budget())
+        .build();
+    assert_eq!(template.try_render(&mut ctx).unwrap(), "ab");
+}
+
 #[test]
 fn byte_boundaries_are_inclusive_and_count_utf8_and_entities() {
     let limits = RenderLimits::default();
@@ -344,6 +379,16 @@ fn strict_stops_in_blank_tags_loops_and_filters_without_inline_errors() {
 }
 
 #[test]
+fn inline_diagnostics_do_not_mask_a_later_limit() {
+    let error = limited(
+        "{{ 1 | divided_by: 0 }}",
+        RenderLimits::default().max_output_bytes(4),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::OutputLimitExceeded);
+}
+
+#[test]
 fn diagnostics_include_suppressed_errors_without_changing_inline_output() {
     let env = Environment::standard_arc();
     let template = Template::parse_named(&env, "Hello {{ x }}\n{% assign x = 1 | divided_by: 0 %}\n{{ x | missing }}\n{{ 1 | divided_by: 0 }}!", Some("page")).unwrap();
@@ -511,6 +556,7 @@ fn limits_do_not_change_in_budget_string_and_array_operations() {
         "{% for i in (2..12) offset: 2 limit: 3 %}{{ i }}{% endfor %}",
         "{{ '汉字' | base64_encode | base64_decode | url_encode | url_decode }}",
         "{{ 'one two three' | truncatewords: 2 | capitalize | replace_first: 'e', 'xx' }}",
+        r"{{ 'aa' | replace_first: 'a', '\1\9\+' | replace_last: 'a', '\1' }}",
         "{{ '2021-06-07' | date: '%F %5Y' }}",
     ] {
         let original = limited(source, RenderLimits::default()).unwrap();
