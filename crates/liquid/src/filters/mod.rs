@@ -8,6 +8,8 @@ mod string;
 pub use array::{input_items, item_property};
 pub use string::{escape_html, url_encode};
 
+use std::borrow::Cow;
+
 use crate::context::Context;
 use crate::environment::Environment;
 use crate::error::{Error, Result};
@@ -15,13 +17,16 @@ use crate::value::{Hash, Value};
 use crate::variable::FilterArgs;
 
 /// The arguments as Ruby sees them: keyword arguments become one trailing hash.
-pub(crate) fn ruby_args(args: &FilterArgs) -> Vec<Value> {
-    let mut out = args.positional.clone();
-    if !args.named.is_empty() {
-        let hash: Hash = args.named.iter().cloned().collect();
-        out.push(Value::hash(hash));
+#[inline]
+pub(crate) fn ruby_args(args: &FilterArgs) -> Cow<'_, [Value]> {
+    if args.named.is_empty() {
+        return Cow::Borrowed(&args.positional);
     }
-    out
+    let mut out = Vec::with_capacity(args.positional.len() + 1);
+    out.extend_from_slice(&args.positional);
+    let hash: Hash = args.named.iter().cloned().collect();
+    out.push(Value::hash(hash));
+    Cow::Owned(out)
 }
 
 /// Checks the number of arguments and reports mismatches the way Ruby does, counting the

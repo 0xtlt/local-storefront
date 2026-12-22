@@ -1,5 +1,6 @@
 //! `assign`, `capture`, `increment`, `decrement` and `echo`.
 
+use crate::ErrorMode;
 use crate::context::Context;
 use crate::error::{Error, ErrorKind, Result};
 use crate::lax;
@@ -50,17 +51,34 @@ struct Assign {
 }
 
 impl Tag for Assign {
+    fn visit(&self, visitor: &mut dyn crate::ast::Visitor, line: u32) {
+        visitor.binding(&self.to, line);
+        crate::ast::walk_variable(visitor, &self.from, line);
+    }
+
     fn render(&self, ctx: &mut Context, _out: &mut String) -> Result<()> {
         // Shopify reports no error raised in an `assign`'s value, and the variable keeps what
         // it had: `{% assign x = nil | image_url: width: 100 %}`, `{% assign x = 1 |
         // divided_by: 0 %}` (a development store, 2026-11-18; issue #333). A spent budget still
         // stops the render, and an error of lsf's own still shows.
         match self.from.evaluate(ctx) {
-            Ok(value) => ctx.assign(self.to.clone(), value),
-            Err(error) if matches!(error.kind, ErrorKind::ResourceLimit | ErrorKind::Internal) => {
+            Ok(value) => {
+                if ctx.checked() {
+                    if let Some(text) = value.as_str() {
+                        ctx.check_string(text.len())?;
+                    }
+                    ctx.charge_binding(&self.to)?;
+                }
+                ctx.assign(self.to.clone(), value);
+            }
+            Err(error)
+                if ctx.error_mode() == ErrorMode::Strict
+                    || error.kind.is_limit()
+                    || error.kind == ErrorKind::Internal =>
+            {
                 return Err(error);
             }
-            Err(_) => {}
+            Err(error) => ctx.diagnose(&error)?,
         }
         Ok(())
     }
@@ -139,9 +157,25 @@ struct Capture {
 }
 
 impl Tag for Capture {
+    fn visit(&self, visitor: &mut dyn crate::ast::Visitor, line: u32) {
+        visitor.binding(&self.to, line);
+    }
+
     fn render(&self, ctx: &mut Context, _out: &mut String) -> Result<()> {
-        let captured = self.body.render_to_string(ctx);
-        ctx.assign(self.to.clone(), Value::from(captured));
+        let captured = self.body.capture(ctx, true);
+        if ctx.guarded() && ctx.budget_exceeded() {
+            return Ok(());
+        }
+        if ctx.checked() {
+            ctx.charge_binding(&self.to)?;
+            ctx.reserve_string(captured.len())?;
+        }
+        let value = if ctx.auto_escape() {
+            Value::escaped(captured)
+        } else {
+            Value::from(captured)
+        };
+        ctx.assign(self.to.clone(), value);
         Ok(())
     }
 
@@ -202,17 +236,25 @@ struct Counter {
 }
 
 impl Tag for Counter {
+    fn visit(&self, visitor: &mut dyn crate::ast::Visitor, line: u32) {
+        visitor.binding(&self.name, line);
+    }
+
     fn render(&self, ctx: &mut Context, out: &mut String) -> Result<()> {
+        if ctx.checked() {
+            ctx.charge_binding(&self.name)?;
+        }
         let counter = ctx.counter(&self.name);
         let current = counter.as_i64().unwrap_or(0);
         if self.delta > 0 {
             // `increment` prints the value, then adds one.
-            out.push_str(&current.to_string());
-            *counter = Value::Int(current + 1);
+            *counter = Value::Int(current.wrapping_add(1));
+            ctx.write_raw(out, &current.to_string())?;
         } else {
             // `decrement` subtracts one, then prints.
-            *counter = Value::Int(current - 1);
-            out.push_str(&(current - 1).to_string());
+            let next = current.wrapping_sub(1);
+            *counter = Value::Int(next);
+            ctx.write_raw(out, &next.to_string())?;
         }
         Ok(())
     }
@@ -243,9 +285,12 @@ struct Echo {
 }
 
 impl Tag for Echo {
+    fn visit(&self, visitor: &mut dyn crate::ast::Visitor, line: u32) {
+        crate::ast::walk_variable(visitor, &self.variable, line);
+    }
+
     fn render(&self, ctx: &mut Context, out: &mut String) -> Result<()> {
-        self.variable.evaluate(ctx)?.render_to(out);
-        Ok(())
+        ctx.write_value(out, &self.variable.evaluate(ctx)?)
     }
 }
 

@@ -235,28 +235,56 @@ fn context_variable_name<'a>(alias: &'a Option<String>, template_name: &'a str) 
     }
 }
 
+impl PartialCall {
+    fn visit(&self, visitor: &mut dyn crate::ast::Visitor, line: u32) {
+        crate::ast::walk_expr(visitor, &self.template_name, line);
+        if let Some(expr) = &self.variable {
+            crate::ast::walk_expr(visitor, expr, line);
+        }
+        for (_, expr) in &self.attributes {
+            crate::ast::walk_expr(visitor, expr, line);
+        }
+    }
+}
+
 struct Render {
     template_name: String,
     call: PartialCall,
 }
 
 impl Tag for Render {
+    fn visit(&self, visitor: &mut dyn crate::ast::Visitor, line: u32) {
+        self.call.visit(visitor, line);
+    }
+
     fn render(&self, ctx: &mut Context, out: &mut String) -> Result<()> {
         let partial = ctx.load_partial(&self.template_name)?;
         let variable_name = context_variable_name(&self.call.alias, &self.template_name);
         let variable = match &self.call.variable {
-            Some(expr) => ctx.detach(expr.evaluate(ctx)?),
+            Some(expr) => ctx.try_detach(expr.evaluate(ctx)?)?,
             None => Value::Nil,
         };
         let mut render_one =
             |ctx: &Context, value: Value, forloop: Option<&Arc<ForLoop>>| -> Result<()> {
+                if ctx.checked() {
+                    ctx.charge_memory(size_of::<Context>())?;
+                    if forloop.is_some() {
+                        ctx.charge_binding("forloop")?;
+                    }
+                    if !value.is_nil() {
+                        ctx.charge_binding(variable_name)?;
+                    }
+                }
                 let mut inner = ctx.isolated()?;
                 inner.set_include_disabled(true);
                 if let Some(forloop) = forloop {
                     inner.set("forloop", Value::Object(forloop.clone()));
                 }
                 for (key, expr) in &self.call.attributes {
-                    inner.set(key.clone(), ctx.detach(expr.evaluate(ctx)?));
+                    if ctx.checked() {
+                        ctx.charge_binding(key)?;
+                    }
+                    inner.set(key.clone(), ctx.try_detach(expr.evaluate(ctx)?)?);
                 }
                 if !value.is_nil() {
                     inner.set(variable_name, value);
@@ -274,8 +302,7 @@ impl Tag for Render {
                 _ => false,
             };
         if iterable {
-            crate::tags::charge_range(ctx, &variable, 0, None)?;
-            let items = crate::tags::collection_items(&variable, 0, None);
+            let items = super::iteration::segment_items(ctx, &variable, 0, None)?;
             let forloop = Arc::new(ForLoop::new(
                 self.template_name.clone(),
                 items.len(),
@@ -314,6 +341,10 @@ struct Include {
 }
 
 impl Tag for Include {
+    fn visit(&self, visitor: &mut dyn crate::ast::Visitor, line: u32) {
+        self.call.visit(visitor, line);
+    }
+
     fn render(&self, ctx: &mut Context, out: &mut String) -> Result<()> {
         if ctx.include_disabled() {
             return Err(Error::new(
@@ -336,16 +367,28 @@ impl Tag for Include {
         let result = (|| -> Result<()> {
             for (key, expr) in &self.call.attributes {
                 let value = expr.evaluate(ctx)?;
+                if ctx.checked() {
+                    ctx.charge_binding(key)?;
+                }
                 ctx.set(key.clone(), value);
             }
             match &variable {
                 Value::Array(items) => {
                     for item in items.iter() {
+                        if ctx.checked() {
+                            ctx.charge_binding(&variable_name)?;
+                        }
                         ctx.set(variable_name.clone(), item.clone());
                         partial.render_to(ctx, out);
+                        if ctx.budget_exceeded() {
+                            break;
+                        }
                     }
                 }
                 other => {
+                    if ctx.checked() {
+                        ctx.charge_binding(&variable_name)?;
+                    }
                     ctx.set(variable_name.clone(), other.clone());
                     partial.render_to(ctx, out);
                 }

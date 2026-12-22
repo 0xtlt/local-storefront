@@ -3,7 +3,7 @@
 use crate::context::Context;
 use crate::error::Result;
 use crate::lax;
-use crate::number::{string_to_i, to_integer};
+use crate::number::{render_integer, string_to_i};
 use crate::value::Value;
 
 #[derive(Clone, Debug)]
@@ -97,8 +97,8 @@ impl Expr {
             Expr::Literal(value) => Ok(value.clone()),
             Expr::Lookup(lookup) => lookup.evaluate(ctx),
             Expr::Range(from, to) => {
-                let from = range_bound(&from.evaluate(ctx)?)?;
-                let to = range_bound(&to.evaluate(ctx)?)?;
+                let from = range_bound(ctx, &from.evaluate(ctx)?)?;
+                let to = range_bound(ctx, &to.evaluate(ctx)?)?;
                 Ok(Value::Range(from, to))
             }
             Expr::Blank | Expr::Empty => Ok(Value::empty_string()),
@@ -123,12 +123,12 @@ fn literal_to_i(value: &Value) -> i64 {
     }
 }
 
-fn range_bound(value: &Value) -> Result<i64> {
+fn range_bound(ctx: &Context, value: &Value) -> Result<i64> {
     match value {
         Value::Int(i) => Ok(*i),
         Value::Nil => Ok(0),
         Value::Str(s) => Ok(string_to_i(s)),
-        other => to_integer(other),
+        other => render_integer(ctx, other),
     }
 }
 
@@ -269,6 +269,16 @@ fn bracket_inner(part: &str) -> Option<&str> {
 
 /// `object[key]` during a render, where the `self` of the context reads the variable `key`.
 fn lookup_named(object: &Value, key: &str, command: bool, ctx: &Context) -> Result<Option<Value>> {
+    if ctx.checked()
+        && command
+        && key == "first"
+        && let Value::Hash(map) = object
+        && !map.contains_key(key)
+        && let Some((name, _)) = map.first()
+    {
+        ctx.reserve_string(name.len())?;
+        ctx.charge_items::<Value>(2)?;
+    }
     Ok(match lookup_key(object, key, command)? {
         Some(Value::Nil) | None if ctx.is_self(object) => Some(ctx.find_variable(key)),
         found => found,

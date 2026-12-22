@@ -17,6 +17,57 @@ use crate::number::float_to_s;
 /// An insertion-ordered string-keyed map, the equivalent of a Ruby `Hash` with string keys.
 pub type Hash = IndexMap<String, Value>;
 
+/// Host-approved HTML. Only Rust code can construct this drop. Turning it into
+/// text (including via a string filter) produces an ordinary, untrusted string.
+#[derive(Clone, Debug)]
+pub struct SafeHtml(pub Arc<str>);
+
+impl Object for SafeHtml {
+    fn type_name(&self) -> &str {
+        "safe_html"
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn render(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.0)
+    }
+    fn to_value(&self) -> Option<Value> {
+        Some(Value::Str(self.0.clone()))
+    }
+    fn size(&self) -> Option<usize> {
+        Some(self.0.chars().count())
+    }
+}
+
+// An already escaped result has no host authority. In particular a host filter
+// downcasting SafeHtml must not accept a captured or escaped string as host input.
+struct Escaped(Arc<str>);
+
+impl Object for Escaped {
+    fn type_name(&self) -> &str {
+        "escaped_text"
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn render(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.0)
+    }
+    fn to_value(&self) -> Option<Value> {
+        Some(Value::Str(self.0.clone()))
+    }
+    fn size(&self) -> Option<usize> {
+        Some(self.0.chars().count())
+    }
+}
+
+impl From<SafeHtml> for Value {
+    fn from(html: SafeHtml) -> Self {
+        Value::object(html)
+    }
+}
+
 /// A Liquid value.
 #[derive(Clone, Default)]
 pub enum Value {
@@ -129,6 +180,19 @@ fn camelize(name: &str) -> String {
 }
 
 impl Value {
+    /// Mark trusted HTML supplied by the host. Never pass unchecked input here.
+    pub fn safe_html(html: impl Into<Arc<str>>) -> Value {
+        SafeHtml(html.into()).into()
+    }
+
+    pub(crate) fn escaped(html: String) -> Value {
+        Value::object(Escaped(html.into()))
+    }
+
+    pub(crate) fn is_html(&self) -> bool {
+        self.downcast::<SafeHtml>().is_some() || self.downcast::<Escaped>().is_some()
+    }
+
     pub fn str(s: impl AsRef<str>) -> Value {
         Value::Str(Arc::from(s.as_ref()))
     }
@@ -339,37 +403,43 @@ impl Value {
     /// Ruby's `inspect`, which is what nested values look like once stringified.
     pub fn inspect(&self) -> String {
         let mut out = String::new();
-        self.inspect_to(&mut out);
+        let Ok(()) = self.inspect_to(&mut |text| {
+            out.push_str(text);
+            Ok::<_, std::convert::Infallible>(())
+        });
         out
     }
 
-    fn inspect_to(&self, out: &mut String) {
+    pub(crate) fn inspect_to<E>(
+        &self,
+        write: &mut impl FnMut(&str) -> Result<(), E>,
+    ) -> Result<(), E> {
         match self {
-            Value::Nil => out.push_str("nil"),
-            Value::Str(s) => inspect_str(s, out),
+            Value::Nil => write("nil"),
+            Value::Str(s) => inspect_str(s, write),
             Value::Array(items) => {
-                out.push('[');
+                write("[")?;
                 for (i, item) in items.iter().enumerate() {
                     if i > 0 {
-                        out.push_str(", ");
+                        write(", ")?;
                     }
-                    item.inspect_to(out);
+                    item.inspect_to(write)?;
                 }
-                out.push(']');
+                write("]")
             }
             Value::Hash(map) => {
-                out.push('{');
+                write("{")?;
                 for (i, (key, value)) in map.iter().enumerate() {
                     if i > 0 {
-                        out.push_str(", ");
+                        write(", ")?;
                     }
-                    inspect_str(key, out);
-                    out.push_str("=>");
-                    value.inspect_to(out);
+                    inspect_str(key, write)?;
+                    write("=>")?;
+                    value.inspect_to(write)?;
                 }
-                out.push('}');
+                write("}")
             }
-            other => out.push_str(&other.to_str()),
+            other => write(&other.to_str()),
         }
     }
 
@@ -464,33 +534,31 @@ pub(crate) fn range_len(from: i64, to: i64) -> usize {
     if to < from {
         0
     } else {
-        (to - from) as usize + 1
+        (to.abs_diff(from) as usize).saturating_add(1)
     }
 }
 
-fn inspect_str(s: &str, out: &mut String) {
-    out.push('"');
+fn inspect_str<E>(s: &str, write: &mut impl FnMut(&str) -> Result<(), E>) -> Result<(), E> {
+    write("\"")?;
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '\u{1b}' => out.push_str("\\e"),
-            '\u{0c}' => out.push_str("\\f"),
-            '\u{0b}' => out.push_str("\\v"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{07}' => out.push_str("\\a"),
-            '#' if matches!(chars.peek(), Some('{' | '$' | '@')) => out.push_str("\\#"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
-                out.push_str(&format!("\\x{:02X}", c as u32));
-            }
-            c => out.push(c),
-        }
+            '"' => write("\\\""),
+            '\\' => write("\\\\"),
+            '\n' => write("\\n"),
+            '\t' => write("\\t"),
+            '\r' => write("\\r"),
+            '\u{1b}' => write("\\e"),
+            '\u{0c}' => write("\\f"),
+            '\u{0b}' => write("\\v"),
+            '\u{08}' => write("\\b"),
+            '\u{07}' => write("\\a"),
+            '#' if matches!(chars.peek(), Some('{' | '$' | '@')) => write("\\#"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => write(&format!("\\x{:02X}", c as u32)),
+            c => write(c.encode_utf8(&mut [0; 4])),
+        }?;
     }
-    out.push('"');
+    write("\"")
 }
 
 impl fmt::Debug for Value {

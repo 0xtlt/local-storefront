@@ -19,8 +19,26 @@ pub enum ErrorKind {
     /// The render spent its budget ([`crate::context::RenderLimits`]): Ruby Liquid's
     /// `MemoryError`, which stops the whole render.
     ResourceLimit,
+    /// The rendered UTF-8 output would exceed its byte ceiling.
+    OutputLimitExceeded,
+    /// A string or capture would exceed its byte ceiling.
+    StringLimitExceeded,
+    /// The render would exceed its cumulative memory budget.
+    MemoryLimitExceeded,
     Standard,
     Internal,
+}
+
+impl ErrorKind {
+    pub(crate) fn is_limit(self) -> bool {
+        matches!(
+            self,
+            Self::ResourceLimit
+                | Self::OutputLimitExceeded
+                | Self::StringLimitExceeded
+                | Self::MemoryLimitExceeded
+        )
+    }
 }
 
 #[derive(Clone, Debug)]

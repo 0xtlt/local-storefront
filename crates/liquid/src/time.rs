@@ -496,12 +496,31 @@ fn capitalize(name: &str) -> String {
 ///
 /// Fails with Ruby's `invalid format` message when the format ends in an incomplete directive.
 pub fn strftime(time: &DateTime<Tz>, format: &str) -> std::result::Result<String, String> {
-    let invalid = || format!("invalid format: {format}");
-    let mut out = String::with_capacity(format.len() + 16);
+    strftime_for(time, format, None).map_err(|error| error.message)
+}
+
+pub(crate) fn strftime_for(
+    time: &DateTime<Tz>,
+    format: &str,
+    ctx: Option<&Context>,
+) -> crate::Result<String> {
+    let invalid = || crate::Error::argument(format!("invalid format: {format}"));
+    let mut out = if ctx.is_some() {
+        String::new()
+    } else {
+        String::with_capacity(format.len() + 16)
+    };
+    let append = |out: &mut String, text: &str| match ctx {
+        Some(ctx) => ctx.append_string(out, text),
+        None => {
+            out.push_str(text);
+            Ok(())
+        }
+    };
     let mut chars = format.chars().peekable();
     while let Some(c) = chars.next() {
         if c != '%' {
-            out.push(c);
+            append(&mut out, c.encode_utf8(&mut [0; 4]))?;
             continue;
         }
         let mut spec = Spec::default();
@@ -539,7 +558,7 @@ pub fn strftime(time: &DateTime<Tz>, format: &str) -> std::result::Result<String
         let Some(mut conversion) = chars.next() else {
             // `%:` is printed as is; a dangling `%`, flag or width is an error.
             if spec.colons > 0 {
-                out.push_str(&raw);
+                append(&mut out, &raw)?;
                 continue;
             }
             return Err(invalid());
@@ -560,18 +579,27 @@ pub fn strftime(time: &DateTime<Tz>, format: &str) -> std::result::Result<String
                     chars.next();
                 }
                 _ => {
-                    out.push_str(&raw);
+                    append(&mut out, &raw)?;
                     continue;
                 }
             }
         }
         if spec.colons > 0 && (conversion != 'z' || spec.colons > 3) {
-            out.push_str(&raw);
+            append(&mut out, &raw)?;
             continue;
         }
+        // Width controls padding and fractional seconds. Check before repeat(),
+        // including widths that saturated while parsing their digits.
+        if let Some(ctx) = ctx
+            && let Some(width) = spec.width
+        {
+            ctx.check_string(out.len().saturating_add(width))?;
+            ctx.charge_items::<u8>(width.saturating_mul(2))?;
+            ctx.charge(width as u64)?;
+        }
         match format_directive(time, conversion, &spec) {
-            Some(text) => out.push_str(&text),
-            None => out.push_str(&raw),
+            Some(text) => append(&mut out, &text)?,
+            None => append(&mut out, &raw)?,
         }
     }
     Ok(out)

@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::expr::Expr;
 use crate::lax;
 use crate::lexer::{MarkupParser, TokenKind};
-use crate::number::{string_to_i, to_integer};
+use crate::number::{render_integer, string_to_i};
 use crate::parser::{Parser, TagToken};
 use crate::strict2::{self, Issue, Style};
 use crate::template::{BlockBody, Tag};
@@ -68,6 +68,24 @@ impl Object for ForLoop {
 /// Charges the items of a range a loop is about to take to the render's budget, before they
 /// are made: `(1..1000000000)` is refused, not allocated.
 pub fn charge_range(ctx: &Context, collection: &Value, from: i64, to: Option<i64>) -> Result<()> {
+    if ctx.checked() {
+        let length = match collection {
+            Value::Range(start, end) => crate::value::range_len(*start, *end),
+            Value::Str(s) => return ctx.charge_items::<Value>(usize::from(!s.is_empty())),
+            Value::Hash(map) => {
+                for key in map.keys() {
+                    ctx.reserve_string(key.len())?;
+                    ctx.charge_items::<Value>(2)?;
+                }
+                map.len()
+            }
+            Value::Array(items) => items.len(),
+            Value::Object(object) => object.size().unwrap_or(0),
+            _ => 0,
+        };
+        let end = to.map_or(length, |limit| length.min(limit.max(0) as usize));
+        ctx.charge_items::<Value>(end.saturating_sub(from.max(0) as usize))?;
+    }
     if let Value::Range(start, end) = collection {
         let length = end.saturating_sub(*start).saturating_add(1).max(0);
         let until = to.map_or(length, |to| to.min(length));
@@ -75,6 +93,30 @@ pub fn charge_range(ctx: &Context, collection: &Value, from: i64, to: Option<i64
         ctx.charge(taken as u64)?;
     }
     Ok(())
+}
+
+pub(super) fn segment_items(
+    ctx: &Context,
+    collection: &Value,
+    from: i64,
+    to: Option<i64>,
+) -> Result<Vec<Value>> {
+    charge_range(ctx, collection, from, to)?;
+    if ctx.checked()
+        && let Value::Range(start, end) = collection
+    {
+        let skip = from.max(0);
+        let Some(first) = start.checked_add(skip) else {
+            return Ok(Vec::new());
+        };
+        let available = crate::value::range_len(first, *end);
+        let len = to.map_or(available, |n| {
+            available.min(n.saturating_sub(skip).max(0) as usize)
+        });
+        ctx.range_items(first, *end, len)
+    } else {
+        Ok(collection_items(collection, from, to))
+    }
 }
 
 /// The items a `for` or `tablerow` loop iterates over, with `offset`/`limit` applied
@@ -103,7 +145,15 @@ pub fn collection_items(collection: &Value, from: i64, to: Option<i64>) -> Vec<V
             if to.is_some_and(|to| to <= from) {
                 return Vec::new();
             }
-            slice((*start..=*end).map(Value::Int), from, to)
+            let skip = from.max(0);
+            let Some(first) = start.checked_add(skip) else {
+                return Vec::new();
+            };
+            slice(
+                (first..=*end).map(Value::Int),
+                0,
+                to.map(|n| n.saturating_sub(skip)),
+            )
         }
         Value::Hash(map) => slice(
             map.iter()
@@ -155,7 +205,7 @@ impl For {
             Offset::Continue => ctx.for_offset(&self.name) as i64,
             Offset::Expr(expr) => match expr.evaluate(ctx)? {
                 Value::Nil => 0,
-                value => to_integer(&value)?,
+                value => render_integer(ctx, &value)?,
             },
         };
         let collection = self.collection.evaluate(ctx)?;
@@ -163,11 +213,13 @@ impl For {
             None => None,
             Some(expr) => match expr.evaluate(ctx)? {
                 Value::Nil => None,
-                value => Some(to_integer(&value)? + from),
+                value => Some(render_integer(ctx, &value)?.saturating_add(from)),
             },
         };
-        charge_range(ctx, &collection, from, to)?;
-        let mut segment = collection_items(&collection, from, to);
+        if ctx.checked() {
+            ctx.charge_binding(&self.name)?;
+        }
+        let mut segment = segment_items(ctx, &collection, from, to)?;
         if self.reversed {
             segment.reverse();
         }
@@ -177,6 +229,17 @@ impl For {
 }
 
 impl Tag for For {
+    fn visit(&self, visitor: &mut dyn crate::ast::Visitor, line: u32) {
+        visitor.binding(&self.variable_name, line);
+        crate::ast::walk_expr(visitor, &self.collection, line);
+        if let Some(limit) = &self.limit {
+            crate::ast::walk_expr(visitor, limit, line);
+        }
+        if let Offset::Expr(offset) = &self.offset {
+            crate::ast::walk_expr(visitor, offset, line);
+        }
+    }
+
     fn render(&self, ctx: &mut Context, out: &mut String) -> Result<()> {
         let segment = self.segment(ctx)?;
         if segment.is_empty() {
@@ -184,6 +247,10 @@ impl Tag for For {
                 else_body.render(ctx, out);
             }
             return Ok(());
+        }
+        if ctx.checked() {
+            ctx.charge_binding("forloop")?;
+            ctx.charge_memory(self.variable_name.len().saturating_mul(segment.len()))?;
         }
         let parent = ctx.for_stack().last().cloned().unwrap_or(Value::Nil);
         let forloop = Arc::new(ForLoop::new(self.name.clone(), segment.len(), parent));
@@ -427,21 +494,39 @@ struct Cycle {
 }
 
 impl Tag for Cycle {
+    fn visit(&self, visitor: &mut dyn crate::ast::Visitor, line: u32) {
+        if let CycleName::Expr(name) = &self.name {
+            crate::ast::walk_expr(visitor, name, line);
+        }
+        for expr in &self.variables {
+            crate::ast::walk_expr(visitor, expr, line);
+        }
+    }
+
     fn render(&self, ctx: &mut Context, out: &mut String) -> Result<()> {
         let key = match &self.name {
-            CycleName::Key(key) => key.clone(),
-            CycleName::Expr(expr) => expr.evaluate(ctx)?.inspect(),
+            CycleName::Key(key) => {
+                if ctx.checked() {
+                    ctx.reserve_string(key.len())?;
+                }
+                key.clone()
+            }
+            CycleName::Expr(expr) => ctx.inspect(&expr.evaluate(ctx)?)?,
         };
+        if ctx.checked() {
+            ctx.charge_binding(&key)?;
+            ctx.charge_binding(&key)?;
+        }
         let iteration = *ctx.cycle_index(&key);
         if let Some(expr) = self.variables.get(iteration) {
             let value = expr.evaluate(ctx)?;
             match &value {
                 Value::Array(items) => {
                     for item in items.iter() {
-                        out.push_str(&item.to_str());
+                        ctx.write_scalar(out, item)?;
                     }
                 }
-                other => out.push_str(&other.to_str()),
+                other => ctx.write_scalar(out, other)?,
             }
         }
         let next = iteration + 1;
@@ -643,6 +728,17 @@ fn lenient_integer(value: &Value) -> Result<i64> {
 }
 
 impl Tag for TableRow {
+    fn visit(&self, visitor: &mut dyn crate::ast::Visitor, line: u32) {
+        visitor.binding(&self.variable_name, line);
+        crate::ast::walk_expr(visitor, &self.collection, line);
+        for expr in [&self.limit, &self.offset, &self.cols]
+            .into_iter()
+            .flatten()
+        {
+            crate::ast::walk_expr(visitor, expr, line);
+        }
+    }
+
     fn render(&self, ctx: &mut Context, out: &mut String) -> Result<()> {
         let collection = self.collection.evaluate(ctx)?;
         if !collection.is_truthy() {
@@ -653,50 +749,55 @@ impl Tag for TableRow {
             None => 0,
         };
         let to = match &self.limit {
-            Some(expr) => Some(from + lenient_integer(&expr.evaluate(ctx)?)?),
+            Some(expr) => Some(from.saturating_add(lenient_integer(&expr.evaluate(ctx)?)?)),
             None => None,
         };
-        charge_range(ctx, &collection, from, to)?;
-        let items = collection_items(&collection, from, to);
+        let items = segment_items(ctx, &collection, from, to)?;
         let length = items.len();
         let cols = match &self.cols {
             Some(expr) => lenient_integer(&expr.evaluate(ctx)?)?,
             None => length as i64,
         };
-        out.push_str("<tr class=\"row1\">\n");
+        if ctx.checked() {
+            ctx.charge_binding("tablerowloop")?;
+            ctx.charge_memory(self.variable_name.len().saturating_mul(length))?;
+        }
+        ctx.write_raw(out, "<tr class=\"row1\">\n")?;
         let tablerowloop = Arc::new(TableRowLoop {
             length,
             cols,
             index: AtomicUsize::new(0),
         });
-        ctx.push_scope()?;
-        ctx.set("tablerowloop", Value::Object(tablerowloop.clone()));
-        for item in items {
-            ctx.set(self.variable_name.clone(), item);
-            out.push_str(&format!("<td class=\"col{}\">", tablerowloop.col()));
-            self.body.render(ctx, out);
-            out.push_str("</td>");
-            if let Some(interrupt) = ctx.pop_interrupt()
-                && interrupt == Interrupt::Break
-            {
-                break;
+        ctx.with_scope(|ctx| {
+            ctx.set("tablerowloop", Value::Object(tablerowloop.clone()));
+            for item in items {
+                ctx.set(self.variable_name.clone(), item);
+                ctx.write_raw(out, &format!("<td class=\"col{}\">", tablerowloop.col()))?;
+                self.body.render(ctx, out);
+                if ctx.guarded() && ctx.budget_exceeded() {
+                    return Ok(());
+                }
+                ctx.write_raw(out, "</td>")?;
+                if let Some(interrupt) = ctx.pop_interrupt()
+                    && interrupt == Interrupt::Break
+                {
+                    break;
+                }
+                if ctx.budget_exceeded() {
+                    break;
+                }
+                let index = tablerowloop.index.load(Ordering::Relaxed);
+                let is_last = index + 1 == length;
+                if tablerowloop.col() == cols && !is_last {
+                    ctx.write_raw(
+                        out,
+                        &format!("</tr>\n<tr class=\"row{}\">", tablerowloop.row() + 1),
+                    )?;
+                }
+                tablerowloop.index.fetch_add(1, Ordering::Relaxed);
             }
-            if ctx.budget_exceeded() {
-                break;
-            }
-            let index = tablerowloop.index.load(Ordering::Relaxed);
-            let is_last = index + 1 == length;
-            if tablerowloop.col() == cols && !is_last {
-                out.push_str(&format!(
-                    "</tr>\n<tr class=\"row{}\">",
-                    tablerowloop.row() + 1
-                ));
-            }
-            tablerowloop.index.fetch_add(1, Ordering::Relaxed);
-        }
-        ctx.pop_scope();
-        out.push_str("</tr>\n");
-        Ok(())
+            ctx.write_raw(out, "</tr>\n")
+        })
     }
 
     fn blank(&self) -> bool {

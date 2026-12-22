@@ -11,9 +11,8 @@ struct Raw {
 }
 
 impl Tag for Raw {
-    fn render(&self, _ctx: &mut Context, out: &mut String) -> Result<()> {
-        out.push_str(&self.body);
-        Ok(())
+    fn render(&self, ctx: &mut Context, out: &mut String) -> Result<()> {
+        ctx.write_literal(out, &self.body)
     }
 
     fn blank(&self) -> bool {
