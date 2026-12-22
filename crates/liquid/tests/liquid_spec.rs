@@ -45,7 +45,7 @@ const BASELINE: &[(&str, usize)] = &[
     ("liquid_ruby_lax", 118),
     ("parser_errors", 0),
     ("partials", 12),
-    ("shopify_production_recordings", 1887),
+    ("shopify_production_recordings", 1910),
     ("benchmarks", 10),
 ];
 
@@ -58,7 +58,6 @@ const SKIPPED_FEATURES: &[(&str, &str)] = &[
     ("ruby_drops", "drop classes of the Ruby test suite"),
     ("drop_class_output", "prints a Ruby class name"),
     ("binary_data", "byte strings that are not UTF-8"),
-    ("activesupport", "ActiveSupport's SafeBuffer"),
     ("template_factory", "Ruby template factory callbacks"),
     (
         "strict2_blank_body_errors",
@@ -188,6 +187,9 @@ fn instantiate(class: &str, params: &Json, standard_drops: bool) -> Result<Value
             let length = params.get("length").and_then(Json::as_u64).unwrap_or(0);
             Ok(Value::str("X".repeat(length as usize)))
         }
+        "SafeBuffer" => Ok(Value::safe_html(
+            to_value(&value(), false)?.to_str().as_ref(),
+        )),
         _ if !standard_drops => Err(format!("the Ruby class {class}")),
         "BooleanDrop" => Ok(Value::object(Drop::Boxed(Value::Bool(
             value().as_bool().unwrap_or(false),
@@ -368,7 +370,10 @@ fn class_name(error: &Error) -> &'static str {
         ErrorKind::FileSystem => "Liquid::FileSystemError",
         ErrorKind::StackLevel => "Liquid::StackLevelError",
         ErrorKind::Disabled => "Liquid::DisabledError",
-        ErrorKind::ResourceLimit => "Liquid::MemoryError",
+        ErrorKind::ResourceLimit
+        | ErrorKind::MemoryLimitExceeded
+        | ErrorKind::StringLimitExceeded
+        | ErrorKind::OutputLimitExceeded => "Liquid::MemoryError",
         ErrorKind::Standard => "Liquid::Error",
         ErrorKind::Internal => "Liquid::InternalError",
     }
@@ -444,6 +449,11 @@ fn skip_reason(spec: &Json) -> Option<String> {
         .filter_map(Json::as_str)
         .collect();
     for (feature, reason) in SKIPPED_FEATURES {
+        // SafeBuffer is represented by the host-only SafeHtml drop. Other Ruby
+        // classes still have to be recognised by instantiate() to run.
+        if *feature == "ruby_drops" && features.contains(&"activesupport") {
+            continue;
+        }
         if features.contains(feature) {
             return Some(format!("{feature}: {reason}"));
         }

@@ -38,6 +38,43 @@ pub fn input_items(input: &Value) -> Vec<Value> {
     }
 }
 
+/// A range or a nested array may represent many more slots than its input.
+fn items_for(ctx: &Context, value: &Value) -> Result<Vec<Value>> {
+    if !ctx.checked() {
+        return Ok(input_items(value));
+    }
+    fn count(items: &[Value]) -> usize {
+        items.iter().fold(0usize, |n, item| {
+            n.saturating_add(match item {
+                Value::Array(children) => count(children),
+                _ => 1,
+            })
+        })
+    }
+    let len = match value {
+        Value::Array(items) => count(items).max(items.len()),
+        Value::Range(from, to) => {
+            let len = crate::value::range_len(*from, *to);
+            ctx.charge_items::<Value>(len)?;
+            ctx.charge(len as u64)?;
+            return ctx.range_items(*from, *to, len);
+        }
+        Value::Object(object) => {
+            if let Some(items) = object.items() {
+                ctx.charge_items::<Value>(items.len())?;
+                return Ok(items.as_ref().clone());
+            }
+            ctx.charge_items::<Value>(1)?;
+            return Ok(vec![value.clone()]);
+        }
+        Value::Nil => 0,
+        _ => 1,
+    };
+    ctx.charge_items::<Value>(len)?;
+    ctx.check_time()?;
+    Ok(input_items(value))
+}
+
 /// Why `item[property]` could not be evaluated.
 pub enum PropertyError {
     /// Ruby's `TypeError`: reported as "cannot select the property".
@@ -66,11 +103,12 @@ pub fn item_property(item: &Value, property: &Value) -> std::result::Result<Valu
                 Value::Nil
             }),
             Value::Int(index) => {
-                let chars: Vec<char> = s.chars().collect();
-                let len = chars.len() as i64;
+                let len = s.chars().count() as i64;
                 let index = if *index < 0 { index + len } else { *index };
                 Ok(if index >= 0 && index < len {
-                    Value::from(chars[index as usize].to_string())
+                    s.chars()
+                        .nth(index as usize)
+                        .map_or(Value::Nil, |c| Value::str(c.encode_utf8(&mut [0; 4])))
                 } else {
                     Value::Nil
                 })
@@ -97,11 +135,12 @@ pub fn item_property(item: &Value, property: &Value) -> std::result::Result<Valu
     }
 }
 
-fn property_error(property: &Value) -> Error {
-    Error::argument(format!(
-        "cannot select the property '{}'",
-        property.to_str()
-    ))
+fn property_error(ctx: &Context, property: &Value) -> Error {
+    let text = match ctx.stringify(property) {
+        Ok(text) => text,
+        Err(error) => return error,
+    };
+    Error::argument(format!("cannot select the property '{}'", text))
 }
 
 /// Ruby truthiness, without unwrapping drops.
@@ -109,23 +148,38 @@ fn ruby_truthy(value: &Value) -> bool {
     !matches!(value, Value::Nil | Value::Bool(false))
 }
 
-fn join(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
+fn join(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 0, 1)?;
     let glue = args
         .first()
-        .map_or_else(|| " ".to_string(), |v| v.to_str().into_owned());
+        .map(|v| ctx.stringify(v))
+        .transpose()?
+        .unwrap_or(" ".into());
     let mut out = String::new();
-    for (index, item) in input_items(input).iter().enumerate() {
-        if index > 0 {
-            out.push_str(&glue);
+    let items = items_for(ctx, input)?;
+    if !ctx.checked() {
+        for (index, item) in items.iter().enumerate() {
+            if index > 0 {
+                out.push_str(&glue);
+            }
+            out.push_str(&item.to_str());
         }
-        out.push_str(&item.to_str());
+        return Ok(Value::from(out));
     }
-    Ok(Value::from(out))
+    for (index, item) in items.iter().enumerate() {
+        if index % 1024 == 0 {
+            ctx.check_time()?;
+        }
+        if index > 0 {
+            ctx.append_string(&mut out, &glue)?;
+        }
+        ctx.append_string(&mut out, &ctx.stringify(item)?)?;
+    }
+    ctx.string_value(out)
 }
 
-fn nil_safe_compare(a: &Value, b: &Value) -> Result<Ordering> {
+fn nil_safe_compare(_ctx: &Context, a: &Value, b: &Value) -> Result<Ordering> {
     match a.ruby_cmp(b) {
         Some(ordering) => Ok(ordering),
         None if a.is_nil() => Ok(Ordering::Greater),
@@ -135,15 +189,14 @@ fn nil_safe_compare(a: &Value, b: &Value) -> Result<Ordering> {
 }
 
 /// Ruby's `casecmp`: byte-wise comparison folding ASCII letters only.
-fn nil_safe_casecmp(a: &Value, b: &Value) -> Result<Ordering> {
+fn nil_safe_casecmp(ctx: &Context, a: &Value, b: &Value) -> Result<Ordering> {
     Ok(match (a.is_nil(), b.is_nil()) {
         (false, false) => {
-            let fold = |s: &str| {
-                s.bytes()
-                    .map(|b| b.to_ascii_lowercase())
-                    .collect::<Vec<u8>>()
-            };
-            fold(&a.to_str()).cmp(&fold(&b.to_str()))
+            let a = ctx.stringify(a)?;
+            let b = ctx.stringify(b)?;
+            a.bytes()
+                .map(|c| c.to_ascii_lowercase())
+                .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
         }
         (true, true) => Ordering::Equal,
         (true, false) => Ordering::Greater,
@@ -152,17 +205,23 @@ fn nil_safe_casecmp(a: &Value, b: &Value) -> Result<Ordering> {
 }
 
 fn sort_with(
+    ctx: &Context,
     input: &Value,
     args: &FilterArgs,
-    compare: fn(&Value, &Value) -> Result<Ordering>,
+    compare: fn(&Context, &Value, &Value) -> Result<Ordering>,
 ) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 0, 1)?;
-    let items = input_items(input);
+    let items = items_for(ctx, input)?;
     if items.is_empty() {
         return Ok(Value::array(Vec::new()));
     }
     let property = args.first().filter(|p| !p.is_nil());
+    if ctx.checked() {
+        // Keyed entries, stable sort scratch space and the result.
+        ctx.charge_items::<(Value, Value)>(items.len().saturating_mul(2))?;
+        ctx.charge_items::<Value>(items.len())?;
+    }
     let mut keyed: Vec<(Value, Value)> = match property {
         None => items.into_iter().map(|item| (item.clone(), item)).collect(),
         Some(property) => {
@@ -179,7 +238,7 @@ fn sort_with(
             for item in items {
                 match item_property(&item, property) {
                     Ok(key) => keyed.push((key, item)),
-                    Err(PropertyError::Type) => return Err(property_error(property)),
+                    Err(PropertyError::Type) => return Err(property_error(ctx, property)),
                     // Not every element supports `[]`: the reference returns nil.
                     Err(PropertyError::NoMethod) => return Ok(Value::Nil),
                 }
@@ -188,11 +247,26 @@ fn sort_with(
         }
     };
     let mut failure = None;
-    keyed.sort_by(|(a, _), (b, _)| match compare(a, b) {
-        Ok(ordering) => ordering,
-        Err(error) => {
-            failure.get_or_insert(error);
-            Ordering::Equal
+    let mut comparisons = 0usize;
+    keyed.sort_by(|(a, _), (b, _)| {
+        if ctx.checked() {
+            if failure.is_some() {
+                return Ordering::Equal;
+            }
+            comparisons += 1;
+            if comparisons.is_multiple_of(1024)
+                && let Err(error) = ctx.check_time()
+            {
+                failure = Some(error);
+                return Ordering::Equal;
+            }
+        }
+        match compare(ctx, a, b) {
+            Ok(ordering) => ordering,
+            Err(error) => {
+                failure.get_or_insert(error);
+                Ordering::Equal
+            }
         }
     });
     match failure {
@@ -203,12 +277,12 @@ fn sort_with(
     }
 }
 
-fn sort(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
-    sort_with(input, args, nil_safe_compare)
+fn sort(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
+    sort_with(ctx, input, args, nil_safe_compare)
 }
 
-fn sort_natural(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
-    sort_with(input, args, nil_safe_casecmp)
+fn sort_natural(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
+    sort_with(ctx, input, args, nil_safe_casecmp)
 }
 
 enum Select {
@@ -219,12 +293,12 @@ enum Select {
     FindIndex,
 }
 
-fn filter_array(input: &Value, args: &FilterArgs, mode: Select) -> Result<Value> {
+fn filter_array(ctx: &Context, input: &Value, args: &FilterArgs, mode: Select) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 1, 2)?;
     let property = &args[0];
     let target = args.get(1).filter(|t| !t.is_nil());
-    let items = input_items(input);
+    let items = items_for(ctx, input)?;
     if items.is_empty() {
         return Ok(match mode {
             Select::Where | Select::Reject => Value::array(Vec::new()),
@@ -232,11 +306,14 @@ fn filter_array(input: &Value, args: &FilterArgs, mode: Select) -> Result<Value>
             Select::Find | Select::FindIndex => Value::Nil,
         });
     }
+    if ctx.checked() && matches!(mode, Select::Where | Select::Reject) {
+        ctx.charge_items::<Value>(items.len())?;
+    }
     let mut kept = Vec::new();
     for (index, item) in items.into_iter().enumerate() {
         let value = match item_property(&item, property) {
             Ok(value) => value,
-            Err(PropertyError::Type) => return Err(property_error(property)),
+            Err(PropertyError::Type) => return Err(property_error(ctx, property)),
             Err(PropertyError::NoMethod) => return Ok(Value::Nil),
         };
         let matches = match target {
@@ -259,29 +336,41 @@ fn filter_array(input: &Value, args: &FilterArgs, mode: Select) -> Result<Value>
     })
 }
 
-fn where_filter(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
-    filter_array(input, args, Select::Where)
+fn where_filter(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
+    filter_array(ctx, input, args, Select::Where)
 }
 
-fn reject(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
-    filter_array(input, args, Select::Reject)
+fn reject(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
+    filter_array(ctx, input, args, Select::Reject)
 }
 
-fn has(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
-    filter_array(input, args, Select::Has)
+fn has(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
+    filter_array(ctx, input, args, Select::Has)
 }
 
-fn find(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
-    filter_array(input, args, Select::Find)
+fn find(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
+    filter_array(ctx, input, args, Select::Find)
 }
 
-fn find_index(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
-    filter_array(input, args, Select::FindIndex)
+fn find_index(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
+    filter_array(ctx, input, args, Select::FindIndex)
 }
 
 /// A key with the semantics of Ruby's `eql?`/`hash`: `1` and `1.0` are different.
-fn uniq_key(value: &Value) -> String {
-    match value.to_liquid_value() {
+fn uniq_key(ctx: &Context, value: &Value) -> Result<String> {
+    let value = value.to_liquid_value();
+    if ctx.checked() {
+        match &value {
+            Value::Str(text) => ctx.reserve_string(text.len().saturating_add(2))?,
+            Value::Hash(_) | Value::Array(_) => {
+                let text = ctx.inspect(&value)?;
+                ctx.reserve_string(text.len().saturating_add(2))?;
+                return Ok(format!("v:{text}"));
+            }
+            _ => ctx.charge_memory(32)?,
+        }
+    }
+    Ok(match value {
         Value::Int(i) => format!("i:{i}"),
         Value::Float(f) => format!("f:{f}"),
         Value::Str(s) => format!("s:{s}"),
@@ -290,22 +379,25 @@ fn uniq_key(value: &Value) -> String {
             None => format!("p:{:p}", std::sync::Arc::as_ptr(&object)),
         },
         other => format!("v:{}", other.inspect()),
-    }
+    })
 }
 
-fn uniq(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
+fn uniq(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 0, 1)?;
-    let items = input_items(input);
+    let items = items_for(ctx, input)?;
     let property = args.first().filter(|p| !p.is_nil());
+    if ctx.checked() {
+        ctx.charge_items::<(String, Value)>(items.len())?;
+    }
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for item in items {
         let key = match property {
-            None => uniq_key(&item),
+            None => uniq_key(ctx, &item)?,
             Some(property) => match item_property(&item.to_liquid_value(), property) {
-                Ok(value) => uniq_key(&value),
-                Err(PropertyError::Type) => return Err(property_error(property)),
+                Ok(value) => uniq_key(ctx, &value)?,
+                Err(PropertyError::Type) => return Err(property_error(ctx, property)),
                 Err(PropertyError::NoMethod) => return Ok(Value::Nil),
             },
         };
@@ -316,40 +408,47 @@ fn uniq(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
     Ok(Value::array(out))
 }
 
-fn reverse(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
+fn reverse(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
     check_arity(&ruby_args(args), 0, 0)?;
-    let mut items = input_items(input);
+    let mut items = items_for(ctx, input)?;
     items.reverse();
     Ok(Value::array(items))
 }
 
-fn map(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
+fn map(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 1, 1)?;
     let property = &args[0];
-    let mut out = Vec::new();
-    for item in input_items(input) {
+    let items = items_for(ctx, input)?;
+    if ctx.checked() {
+        ctx.charge_items::<Value>(items.len())?;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
         out.push(match item_property(&item, property) {
             Ok(value) => value,
-            Err(PropertyError::Type) => return Err(property_error(property)),
+            Err(PropertyError::Type) => return Err(property_error(ctx, property)),
             Err(PropertyError::NoMethod) => Value::Nil,
         });
     }
     Ok(Value::array(out))
 }
 
-fn compact(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
+fn compact(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 0, 1)?;
-    let items = input_items(input);
+    let items = items_for(ctx, input)?;
     let property = args.first().filter(|p| !p.is_nil());
-    let mut out = Vec::new();
+    if ctx.checked() {
+        ctx.charge_items::<Value>(items.len())?;
+    }
+    let mut out = Vec::with_capacity(items.len());
     for item in items {
         let keep = match property {
             None => !item.is_nil(),
             Some(property) => match item_property(&item, property) {
                 Ok(value) => !value.is_nil(),
-                Err(PropertyError::Type) => return Err(property_error(property)),
+                Err(PropertyError::Type) => return Err(property_error(ctx, property)),
                 Err(PropertyError::NoMethod) => return Ok(Value::Nil),
             },
         };
@@ -360,19 +459,36 @@ fn compact(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
     Ok(Value::array(out))
 }
 
-fn concat(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
+fn concat(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 1, 1)?;
     let Some(extra) = args[0].items() else {
         return Err(Error::argument("concat filter requires an array argument"));
     };
-    let mut items = input_items(input);
+    let mut items = items_for(ctx, input)?;
+    if ctx.checked() {
+        ctx.charge_items::<Value>(extra.len())?;
+        items.reserve_exact(extra.len());
+    }
     items.extend(extra.iter().cloned());
     Ok(Value::array(items))
 }
 
-fn first(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
+fn first(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
     check_arity(&ruby_args(args), 0, 0)?;
+    if ctx.checked() {
+        if let Value::Str(s) = input
+            && let Some(c) = s.chars().next()
+        {
+            ctx.reserve_string(c.len_utf8())?;
+        }
+        if let Value::Hash(map) = input
+            && let Some((key, _)) = map.first()
+        {
+            ctx.charge_items::<Value>(2)?;
+            ctx.reserve_string(key.len())?;
+        }
+    }
     Ok(match input {
         Value::Str(s) => s
             .chars()
@@ -391,8 +507,14 @@ fn first(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
     })
 }
 
-fn last(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
+fn last(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
     check_arity(&ruby_args(args), 0, 0)?;
+    if ctx.checked()
+        && let Value::Str(s) = input
+        && let Some(c) = s.chars().last()
+    {
+        ctx.reserve_string(c.len_utf8())?;
+    }
     Ok(match input {
         Value::Str(s) => s
             .chars()
@@ -408,10 +530,10 @@ fn last(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
     })
 }
 
-fn sum(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
+fn sum(input: &Value, args: &FilterArgs, ctx: &Context) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 0, 1)?;
-    let items = input_items(input);
+    let items = items_for(ctx, input)?;
     let property = args.first().filter(|p| !p.is_nil());
     let mut total = Value::Int(0);
     for item in items {
@@ -419,12 +541,12 @@ fn sum(input: &Value, args: &FilterArgs, _ctx: &Context) -> Result<Value> {
             None => item,
             Some(property) => match item_property(&item, property) {
                 Ok(value) => value,
-                Err(PropertyError::Type) => return Err(property_error(property)),
+                Err(PropertyError::Type) => return Err(property_error(ctx, property)),
                 Err(PropertyError::NoMethod) => Value::Int(0),
             },
         };
         // Nested arrays are summed element by element.
-        for value in input_items(&value) {
+        for value in items_for(ctx, &value)? {
             let number = match to_number(&value) {
                 Number::Int(i) => Value::Int(i),
                 other => Value::Float(other.to_f64()),

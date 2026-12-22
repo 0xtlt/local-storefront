@@ -119,14 +119,28 @@ impl Variable {
             None => Value::Nil,
         };
         for filter in &self.filters {
-            let mut args = FilterArgs::default();
+            if ctx.checked() {
+                ctx.charge_items::<Value>(filter.args.len())?;
+                // Only a call with keywords needs a positional copy and trailing hash.
+                if !filter.kwargs.is_empty() {
+                    ctx.charge_items::<Value>(filter.args.len() + 1)?;
+                }
+                for (key, _) in &filter.kwargs {
+                    ctx.charge_binding(key)?;
+                    ctx.charge_binding(key)?;
+                }
+            }
+            let mut args = FilterArgs {
+                positional: Vec::with_capacity(filter.args.len()),
+                named: Vec::with_capacity(filter.kwargs.len()),
+            };
             for expr in &filter.args {
                 args.positional.push(expr.evaluate(ctx)?);
             }
             for (key, expr) in &filter.kwargs {
                 args.named.push((key.clone(), expr.evaluate(ctx)?));
             }
-            value = ctx.invoke_filter(&filter.name, &ctx.detach(value), &args)?;
+            value = ctx.invoke_filter(&filter.name, &ctx.try_detach(value)?, &args)?;
         }
         Ok(value)
     }

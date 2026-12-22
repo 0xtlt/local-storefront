@@ -39,6 +39,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+pub mod ast;
 pub(crate) mod condition;
 pub mod context;
 pub mod environment;
@@ -48,6 +49,7 @@ pub mod filters;
 mod lax;
 #[doc(hidden)]
 pub mod lexer;
+mod limits;
 #[doc(hidden)]
 pub mod number;
 pub mod parser;
@@ -64,10 +66,11 @@ pub use context::{Context, ContextBuilder, Interrupt, PartialLoader, RenderLimit
 pub use environment::{Environment, FilterFn, TagParser};
 pub use error::{Error, ErrorKind, Result};
 pub use expr::Expr;
+pub use limits::{ErrorMode, RenderBudget};
 pub use parser::{EndTag, Parser, TagToken};
 pub use profiler::{Profile, Profiler};
 pub use template::{BlockBody, Node, Tag, Template};
-pub use value::{Hash, Object, Value};
+pub use value::{Hash, Object, SafeHtml, Value};
 pub use variable::{FilterArgs, Variable};
 
 /// Output and diagnostics returned by [`render`].

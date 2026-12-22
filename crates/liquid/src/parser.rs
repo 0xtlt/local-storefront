@@ -31,6 +31,7 @@ pub struct EndTag {
 
 pub struct Parser<'e, 's> {
     env: &'e Environment,
+    pub(crate) visitor: Option<&'e mut dyn crate::ast::Visitor>,
     source: &'s str,
     tokenizer: Tokenizer<'s>,
     line_number: u32,
@@ -127,6 +128,7 @@ impl<'e, 's> Parser<'e, 's> {
     pub fn new(env: &'e Environment, source: &'s str) -> Self {
         Parser {
             env,
+            visitor: None,
             source,
             tokenizer: Tokenizer::new(source),
             line_number: 1,
@@ -306,6 +308,26 @@ impl<'e, 's> Parser<'e, 's> {
         result
     }
 
+    fn parse_tag(
+        &mut self,
+        body: &mut BlockBody,
+        parse: crate::TagParser,
+        token: TagToken<'_>,
+        line: u32,
+    ) -> Result<()> {
+        if let Some(visitor) = self.visitor.as_deref_mut() {
+            visitor.tag(&token, line);
+        }
+        let tag = parse(self, &token)?;
+        if let Some(visitor) = self.visitor.as_deref_mut() {
+            tag.visit(visitor, line);
+            visitor.end_tag(&token, line);
+        }
+        body.update_blank(tag.blank());
+        body.nodes.push(Node::Tag { tag, line });
+        Ok(())
+    }
+
     fn parse_for_document(&mut self, body: &mut BlockBody) -> Result<Option<EndTag>> {
         while let Some(token) = self.tokenizer.shift() {
             if token.is_empty() {
@@ -344,18 +366,22 @@ impl<'e, 's> Parser<'e, 's> {
                 };
                 let line = self.line_number;
                 self.current_token = self.span_of(token);
-                let tag = tag_parser(
-                    self,
-                    &TagToken {
+                self.parse_tag(
+                    body,
+                    tag_parser,
+                    TagToken {
                         name: full.name,
                         markup: full.markup,
                     },
+                    line,
                 )?;
-                body.update_blank(tag.blank());
-                body.nodes.push(Node::Tag { tag, line });
             } else if token.starts_with("{{") {
                 self.handle_whitespace(token, body);
                 let variable = self.create_variable(token)?;
+                if let Some(visitor) = self.visitor.as_deref_mut() {
+                    visitor.output(&variable, self.line_number);
+                    crate::ast::walk_variable(visitor, &variable, self.line_number);
+                }
                 body.nodes.push(Node::Output {
                     variable,
                     line: self.line_number,
@@ -369,6 +395,9 @@ impl<'e, 's> Parser<'e, 's> {
                 };
                 self.trim_whitespace = false;
                 body.update_blank(lax::is_blank(text));
+                if let Some(visitor) = self.visitor.as_deref_mut() {
+                    visitor.text(text, self.line_number);
+                }
                 body.nodes.push(Node::Text(text.into()));
             }
             self.line_number = self.tokenizer.line_number();
@@ -405,9 +434,7 @@ impl<'e, 's> Parser<'e, 's> {
                 };
                 let line = self.line_number;
                 self.current_token = self.span_of(token);
-                let tag = tag_parser(self, &TagToken { name, markup })?;
-                body.update_blank(tag.blank());
-                body.nodes.push(Node::Tag { tag, line });
+                self.parse_tag(body, tag_parser, TagToken { name, markup }, line)?;
             }
             self.line_number = self.tokenizer.line_number();
         }

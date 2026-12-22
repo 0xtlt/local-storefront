@@ -8,7 +8,7 @@ use crate::context::Context;
 use crate::environment::Environment;
 use crate::error::{Error, Result};
 use crate::lax;
-use crate::number::{is_ruby_space, to_integer};
+use crate::number::{is_ruby_space, render_integer};
 use crate::value::Value;
 use crate::variable::FilterArgs;
 
@@ -49,42 +49,117 @@ pub fn url_encode(input: &str) -> String {
     out
 }
 
-fn downcase(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
-    no_args(args)?;
-    Ok(Value::from(input.to_str().to_lowercase()))
+/// Size expanding transforms before constructing their result. The ordinary
+/// path does no measuring pass.
+fn transform(
+    ctx: &Context,
+    input: &Value,
+    size: impl FnOnce(&str) -> usize,
+    apply: impl FnOnce(&str) -> String,
+) -> Result<Value> {
+    let text = ctx.stringify(input)?;
+    if ctx.checked() {
+        ctx.reserve_string(size(&text))?;
+    }
+    ctx.string_value(apply(&text))
 }
 
-fn upcase(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn downcase(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
-    Ok(Value::from(input.to_str().to_uppercase()))
+    transform(
+        ctx,
+        input,
+        |s| {
+            s.chars()
+                .flat_map(char::to_lowercase)
+                .map(char::len_utf8)
+                .sum()
+        },
+        str::to_lowercase,
+    )
 }
 
-fn capitalize(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn upcase(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
-    let s = input.to_str();
+    transform(
+        ctx,
+        input,
+        |s| {
+            s.chars()
+                .flat_map(char::to_uppercase)
+                .map(char::len_utf8)
+                .sum()
+        },
+        str::to_uppercase,
+    )
+}
+
+fn capitalize(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
+    no_args(args)?;
+    let s = ctx.stringify(input)?;
     let mut chars = s.chars();
-    Ok(Value::from(match chars.next() {
-        Some(first) => first
-            .to_uppercase()
-            .chain(chars.flat_map(char::to_lowercase))
-            .collect::<String>(),
-        None => String::new(),
-    }))
+    let Some(first) = chars.next() else {
+        return Ok(Value::empty_string());
+    };
+    let chars = first
+        .to_uppercase()
+        .chain(chars.flat_map(char::to_lowercase));
+    if ctx.checked() {
+        ctx.reserve_string(chars.clone().map(char::len_utf8).sum())?;
+    }
+    ctx.string_value(chars.collect())
 }
 
-fn escape(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn escaped_size(s: &str, once: bool) -> usize {
+    s.bytes()
+        .enumerate()
+        .map(|(i, b)| match b {
+            b'&' if !once || !starts_entity(&s[i + 1..]) => 5,
+            b'<' | b'>' => 4,
+            b'"' => 6,
+            b'\'' => 5,
+            _ => 1,
+        })
+        .sum()
+}
+
+fn escape(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
     if input.is_nil() {
         return Ok(Value::Nil);
     }
-    Ok(Value::from(escape_html(&input.to_str())))
+    if ctx.auto_escape() && input.is_html() {
+        return Ok(input.clone());
+    }
+    let text = ctx.stringify(input)?;
+    if ctx.checked() {
+        ctx.reserve_string(escaped_size(&text, false))?;
+    }
+    escaped_value(ctx, escape_html(&text))
+}
+
+fn escaped_value(ctx: &Context, text: String) -> Result<Value> {
+    if ctx.auto_escape() {
+        if ctx.checked() {
+            ctx.reserve_string(text.len())?;
+        }
+        Ok(Value::escaped(text))
+    } else {
+        ctx.string_value(text)
+    }
 }
 
 /// Escapes without touching entities that are already escaped:
-/// `/["><']|&(?!([a-zA-Z]+|(#\d+));)/`.
-fn escape_once(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+/// /["><']|&(?!([a-zA-Z]+|(#\d+));)/.
+fn escape_once(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
-    let s = input.to_str();
+    if ctx.auto_escape() && input.is_html() {
+        return Ok(input.clone());
+    }
+    let s = ctx.stringify(input)?;
+    if ctx.checked() {
+        ctx.reserve_string(escaped_size(&s, true))?;
+    }
     let mut out = String::with_capacity(s.len() + 8);
     for (i, c) in s.char_indices() {
         match c {
@@ -96,37 +171,55 @@ fn escape_once(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
             c => out.push(c),
         }
     }
-    Ok(Value::from(out))
+    escaped_value(ctx, out)
 }
 
 fn starts_entity(rest: &str) -> bool {
-    let Some(end) = rest.find(';') else {
-        return false;
-    };
-    let name = &rest[..end];
-    if name.is_empty() {
-        return false;
-    }
-    match name.strip_prefix('#') {
-        Some(digits) => !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()),
-        None => name.bytes().all(|b| b.is_ascii_alphabetic()),
-    }
+    // Stop at the first non-entity byte. Searching to the end of the string for
+    // every ampersand makes a run of ampersands quadratic.
+    let (name, numeric) = rest.strip_prefix('#').map_or((rest, false), |s| (s, true));
+    let end = name
+        .bytes()
+        .take_while(|b| {
+            if numeric {
+                b.is_ascii_digit()
+            } else {
+                b.is_ascii_alphabetic()
+            }
+        })
+        .count();
+    end > 0 && name.as_bytes().get(end) == Some(&b';')
 }
 
-fn url_encode_filter(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn url_encode_filter(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
     if input.is_nil() {
         return Ok(Value::Nil);
     }
-    Ok(Value::from(url_encode(&input.to_str())))
+    transform(
+        ctx,
+        input,
+        |s| {
+            s.bytes()
+                .map(|b| match b {
+                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' | b' ' => 1,
+                    _ => 3,
+                })
+                .sum()
+        },
+        url_encode,
+    )
 }
 
-fn url_decode(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn url_decode(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
     if input.is_nil() {
         return Ok(Value::Nil);
     }
-    let s = input.to_str();
+    let s = ctx.stringify(input)?;
+    if ctx.checked() {
+        ctx.reserve_string(s.len())?;
+    }
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -155,37 +248,68 @@ fn url_decode(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
             }
         }
     }
-    String::from_utf8(out)
-        .map(Value::from)
-        .map_err(|_| Error::argument("invalid byte sequence in UTF-8"))
+    ctx.string_value(
+        String::from_utf8(out).map_err(|_| Error::argument("invalid byte sequence in UTF-8"))?,
+    )
 }
 
-fn base64_encode(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn base64_encode(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
-    Ok(Value::from(STANDARD.encode(input.to_str().as_bytes())))
+    transform(
+        ctx,
+        input,
+        |s| s.len().div_ceil(3).saturating_mul(4),
+        |s| STANDARD.encode(s.as_bytes()),
+    )
 }
 
-fn base64_decode(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn base64_decode(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
+    let s = ctx.stringify(input)?;
+    if ctx.checked() {
+        ctx.charge_memory(s.len())?;
+    }
     let decoded = STANDARD
-        .decode(input.to_str().as_bytes())
+        .decode(s.as_bytes())
         .map_err(|_| Error::argument("invalid base64 provided to base64_decode"))?;
-    Ok(Value::from(String::from_utf8_lossy(&decoded).into_owned()))
+    if ctx.checked() {
+        let len = decoded
+            .utf8_chunks()
+            .map(|chunk| chunk.valid().len() + if chunk.invalid().is_empty() { 0 } else { 3 })
+            .sum();
+        ctx.reserve_string(len)?;
+    }
+    ctx.string_value(String::from_utf8_lossy(&decoded).into_owned())
 }
 
-fn base64_url_safe_encode(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn base64_url_safe_encode(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
-    Ok(Value::from(URL_SAFE.encode(input.to_str().as_bytes())))
+    transform(
+        ctx,
+        input,
+        |s| s.len().div_ceil(3).saturating_mul(4),
+        |s| URL_SAFE.encode(s.as_bytes()),
+    )
 }
 
-fn base64_url_safe_decode(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn base64_url_safe_decode(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
-    let s = input.to_str();
+    let s = ctx.stringify(input)?;
+    if ctx.checked() {
+        ctx.charge_memory(s.len())?;
+    }
     let decoded = URL_SAFE
         .decode(s.as_bytes())
         .or_else(|_| URL_SAFE_NO_PAD.decode(s.trim_end_matches('=').as_bytes()))
         .map_err(|_| Error::argument("invalid base64 provided to base64_url_safe_decode"))?;
-    Ok(Value::from(String::from_utf8_lossy(&decoded).into_owned()))
+    if ctx.checked() {
+        let len = decoded
+            .utf8_chunks()
+            .map(|chunk| chunk.valid().len() + if chunk.invalid().is_empty() { 0 } else { 3 })
+            .sum();
+        ctx.reserve_string(len)?;
+    }
+    ctx.string_value(String::from_utf8_lossy(&decoded).into_owned())
 }
 
 /// Ruby's `slice(offset, length)` bounds: `None` when the offset is out of range.
@@ -199,19 +323,38 @@ pub(crate) fn slice_bounds(len: usize, offset: i64, length: i64) -> Option<(usiz
     Some((start as usize, end as usize))
 }
 
-fn slice(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn slice(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 1, 2)?;
-    let offset = to_integer(&args[0])?;
+    let offset = render_integer(ctx, &args[0])?;
     let length = match args.get(1) {
-        Some(value) if value.is_truthy() => to_integer(value)?,
+        Some(value) if value.is_truthy() => render_integer(ctx, value)?,
         _ => 1,
     };
     if let Value::Array(items) = input {
         return Ok(match slice_bounds(items.len(), offset, length) {
-            Some((start, end)) => Value::array(items[start..end].to_vec()),
+            Some((start, end)) => {
+                if ctx.checked() {
+                    ctx.charge_items::<Value>(end - start)?;
+                }
+                Value::array(items[start..end].to_vec())
+            }
             None => Value::array(Vec::new()),
         });
+    }
+    if ctx.checked() {
+        let text = ctx.stringify(input)?;
+        let Some((start, end)) = slice_bounds(text.chars().count(), offset, length) else {
+            return Ok(Value::empty_string());
+        };
+        let byte = |index| {
+            text.char_indices()
+                .nth(index)
+                .map_or(text.len(), |(i, _)| i)
+        };
+        let slice = &text[byte(start)..byte(end)];
+        ctx.reserve_string(slice.len())?;
+        return Ok(Value::str(slice));
     }
     let chars: Vec<char> = input.to_str().chars().collect();
     Ok(match slice_bounds(chars.len(), offset, length) {
@@ -220,30 +363,57 @@ fn slice(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
     })
 }
 
-fn truncate(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn truncate(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 0, 2)?;
     if input.is_nil() {
         return Ok(Value::Nil);
     }
-    let s = input.to_str();
+    let s = ctx.stringify(input)?;
     let length = match args.first() {
-        Some(value) => to_integer(value)?,
+        Some(value) => render_integer(ctx, value)?,
         None => 50,
     };
     let ellipsis = args
         .get(1)
-        .map_or_else(|| "...".to_string(), |v| v.to_str().into_owned());
+        .map(|v| ctx.stringify(v))
+        .transpose()?
+        .unwrap_or("...".into());
     let char_count = s.chars().count() as i64;
     if char_count <= length {
-        return Ok(Value::from(s.into_owned()));
+        if ctx.checked() {
+            ctx.reserve_string(s.len())?;
+        }
+        return Ok(Value::str(s));
     }
     let keep = length
         .saturating_sub(ellipsis.chars().count() as i64)
         .max(0) as usize;
+    // ActiveSupport's SafeBuffer escapes an untrusted suffix on concatenation.
+    // In auto-escape mode the entire mutated string is escaped on output.
+    let ellipsis = if !ctx.auto_escape()
+        && input.downcast::<crate::SafeHtml>().is_some()
+        && args.get(1).is_some_and(|suffix| !suffix.is_html())
+    {
+        if ctx.checked() {
+            ctx.reserve_string(escaped_size(&ellipsis, false))?;
+        }
+        escape_html(&ellipsis).into()
+    } else {
+        ellipsis
+    };
+    if ctx.checked() {
+        ctx.reserve_string(
+            s.chars()
+                .take(keep)
+                .map(char::len_utf8)
+                .sum::<usize>()
+                .saturating_add(ellipsis.len()),
+        )?;
+    }
     let mut out: String = s.chars().take(keep).collect();
     out.push_str(&ellipsis);
-    Ok(Value::from(out))
+    ctx.string_value(out)
 }
 
 /// Ruby's `split(" ", limit)`: whitespace-separated fields, the last one holding the remainder.
@@ -267,28 +437,41 @@ fn awk_split(input: &str, limit: Option<usize>) -> Vec<&str> {
     fields
 }
 
-fn truncatewords(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn truncatewords(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 0, 2)?;
     if input.is_nil() {
         return Ok(Value::Nil);
     }
-    let s = input.to_str();
+    let s = ctx.stringify(input)?;
     let words = match args.first() {
-        Some(value) => to_integer(value)?.max(1) as usize,
+        Some(value) => render_integer(ctx, value)?.max(1) as usize,
         None => 15,
     };
+    if ctx.checked() {
+        ctx.charge_items::<&str>((words + 1).min(s.len().saturating_add(1)))?;
+    }
     let mut fields = awk_split(&s, Some(words + 1));
     if fields.len() <= words {
-        return Ok(Value::from(s.into_owned()));
+        if ctx.checked() {
+            ctx.reserve_string(s.len())?;
+        }
+        return Ok(Value::str(s));
     }
     fields.pop();
     let ellipsis = args
         .get(1)
-        .map_or_else(|| "...".to_string(), |v| v.to_str().into_owned());
+        .map(|v| ctx.stringify(v))
+        .transpose()?
+        .unwrap_or("...".into());
+    if ctx.checked() {
+        let len =
+            fields.iter().map(|field| field.len()).sum::<usize>() + fields.len().saturating_sub(1);
+        ctx.reserve_string(len.saturating_add(ellipsis.len()))?;
+    }
     let mut out = fields.join(" ");
     out.push_str(&ellipsis);
-    Ok(Value::from(out))
+    ctx.string_value(out)
 }
 
 /// Ruby's `String#split(pattern)` for a string pattern.
@@ -312,108 +495,194 @@ pub(crate) fn ruby_split(input: &str, pattern: &str) -> Vec<String> {
     fields
 }
 
-fn split(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn split(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 1, 1)?;
+    if ctx.checked() {
+        let s = ctx.stringify(input)?;
+        let pattern = ctx.stringify(&args[0])?;
+        let count = if pattern.is_empty() {
+            s.chars().count()
+        } else if pattern == " " {
+            s.split(is_ruby_space).filter(|s| !s.is_empty()).count()
+        } else {
+            s.split(pattern.as_ref()).count()
+        };
+        ctx.charge_items::<Value>(count)?;
+        ctx.check_time()?;
+        let mut items = Vec::with_capacity(count);
+        let mut push = |field: &str| -> Result<()> {
+            if items.len() % 1024 == 0 {
+                ctx.check_time()?;
+            }
+            ctx.reserve_string(field.len())?;
+            items.push(Value::str(field));
+            Ok(())
+        };
+        if pattern.is_empty() {
+            for c in s.chars() {
+                push(c.encode_utf8(&mut [0; 4]))?;
+            }
+        } else if pattern == " " {
+            for field in s.split(is_ruby_space).filter(|s| !s.is_empty()) {
+                push(field)?;
+            }
+        } else {
+            for field in s.split(pattern.as_ref()) {
+                push(field)?;
+            }
+            while items.last().and_then(Value::as_str) == Some("") {
+                items.pop();
+            }
+        }
+        return Ok(Value::array(items));
+    }
     let fields = ruby_split(&input.to_str(), &args[0].to_str());
     Ok(Value::array(fields.into_iter().map(Value::from).collect()))
 }
 
-fn squish(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn squish(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
     if input.is_nil() {
         return Ok(Value::Nil);
     }
-    let s = input.to_str();
-    Ok(Value::from(awk_split(lax::strip(&s), None).join(" ")))
+    let s = ctx.stringify(input)?;
+    if ctx.checked() {
+        ctx.charge_items::<&str>(s.len().div_ceil(2))?;
+        ctx.reserve_string(s.len())?;
+    }
+    ctx.string_value(awk_split(lax::strip(&s), None).join(" "))
 }
 
-fn strip(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn strip(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
-    Ok(Value::str(lax::strip(&input.to_str())))
+    let s = ctx.stringify(input)?;
+    let text = lax::strip(&s);
+    if ctx.checked() {
+        ctx.reserve_string(text.len())?;
+    }
+    Ok(Value::str(text))
 }
 
-fn lstrip(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn lstrip(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
-    Ok(Value::str(lax::lstrip(&input.to_str())))
+    let s = ctx.stringify(input)?;
+    let text = lax::lstrip(&s);
+    if ctx.checked() {
+        ctx.reserve_string(text.len())?;
+    }
+    Ok(Value::str(text))
 }
 
-fn rstrip(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn rstrip(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
-    Ok(Value::str(lax::rstrip(&input.to_str())))
+    let s = ctx.stringify(input)?;
+    let text = lax::rstrip(&s);
+    if ctx.checked() {
+        ctx.reserve_string(text.len())?;
+    }
+    Ok(Value::str(text))
 }
 
-/// Removes every `open ... close` span (case-sensitive, non-greedy, across lines).
-fn remove_spans(input: &str, open: &str, close: &str) -> String {
+/// Remove the leftmost complete span at each step. All openers start with '<'.
+fn remove_spans<const N: usize>(
+    input: &str,
+    spans: [(&str, &str); N],
+    find: &mut impl FnMut(&str, &str) -> Result<Option<usize>>,
+) -> Result<String> {
     let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find(open) {
-        match rest[start + open.len()..].find(close) {
-            Some(end) => {
-                out.push_str(&rest[..start]);
-                rest = &rest[start + open.len() + end + close.len()..];
+    let mut exhausted = [false; N];
+    let mut keep = 0;
+    let mut cursor = 0;
+    while let Some(offset) = find(&input[cursor..], "<")? {
+        let start = cursor + offset;
+        cursor = start + 1;
+        for (i, (open, close)) in spans.iter().enumerate() {
+            if exhausted[i] || !input[start..].starts_with(open) {
+                continue;
             }
-            None => break,
+            let body = start + open.len();
+            if let Some(end) = find(&input[body..], close)? {
+                out.push_str(&input[keep..start]);
+                cursor = body + end + close.len();
+                keep = cursor;
+            } else {
+                // A failed search rules out every later opener of this kind.
+                // Each kind can therefore scan the remaining suffix only once.
+                exhausted[i] = true;
+            }
+            break;
         }
     }
-    out.push_str(rest);
-    out
+    out.push_str(&input[keep..]);
+    Ok(out)
 }
 
-/// `STRIP_HTML_BLOCKS` then `STRIP_HTML_TAGS`.
-pub(crate) fn strip_html_str(input: &str) -> String {
-    // The three block patterns are alternatives of one regex: at each position the first one
-    // that matches wins, so they have to be removed in a single left-to-right pass.
+/// `STRIP_HTML_BLOCKS` then `STRIP_HTML_TAGS`. Removing a block can join two
+/// fragments of a tag, so the second pass must see the result of the first.
+fn strip_html_str(
+    input: &str,
+    mut find: impl FnMut(&str, &str) -> Result<Option<usize>>,
+) -> Result<String> {
     let blocks = [
         ("<script", "</script>"),
         ("<!--", "-->"),
         ("<style", "</style>"),
     ];
-    let mut without_blocks = String::with_capacity(input.len());
-    let mut rest = input;
-    'outer: while !rest.is_empty() {
-        let next = blocks
-            .iter()
-            .filter_map(|(open, close)| {
-                let start = rest.find(open)?;
-                let end = rest[start + open.len()..].find(close)?;
-                Some((start, start + open.len() + end + close.len()))
-            })
-            .min_by_key(|(start, _)| *start);
-        match next {
-            Some((start, end)) => {
-                without_blocks.push_str(&rest[..start]);
-                rest = &rest[end..];
+    let without_blocks = remove_spans(input, blocks, &mut find)?;
+    remove_spans(&without_blocks, [("<", ">")], &mut find)
+}
+
+fn strip_html_timed(input: &str, ctx: &Context) -> Result<String> {
+    // Count positions across searches, including long unterminated blocks.
+    // All delimiters are ASCII, so matches always land on UTF-8 boundaries.
+    let mut steps = 0usize;
+    strip_html_str(input, |text, pattern| {
+        for (i, window) in text.as_bytes().windows(pattern.len()).enumerate() {
+            steps = steps.wrapping_add(1);
+            if steps.is_multiple_of(4096) {
+                ctx.check_time()?;
             }
-            None => {
-                without_blocks.push_str(rest);
-                break 'outer;
+            if window == pattern.as_bytes() {
+                return Ok(Some(i));
             }
         }
+        Ok(None)
+    })
+}
+
+fn strip_html(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
+    no_args(args)?;
+    let s = ctx.stringify(input)?;
+    if ctx.checked() {
+        ctx.charge_memory(s.len().saturating_mul(2))?;
     }
-    remove_spans(&without_blocks, "<", ">")
+    let stripped = if ctx.checks_deadline() {
+        strip_html_timed(&s, ctx)?
+    } else {
+        strip_html_str(&s, |text, pattern| Ok(text.find(pattern)))?
+    };
+    ctx.string_value(stripped)
 }
 
-fn strip_html(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn strip_newlines(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
-    Ok(Value::from(strip_html_str(&input.to_str())))
+    let s = ctx.stringify(input)?;
+    if ctx.checked() {
+        ctx.charge_memory(s.len().saturating_mul(2))?;
+    }
+    ctx.string_value(s.replace("\r\n", "").replace('\n', ""))
 }
 
-fn strip_newlines(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn newline_to_br(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     no_args(args)?;
-    Ok(Value::from(
-        input.to_str().replace("\r\n", "").replace('\n', ""),
-    ))
-}
-
-fn newline_to_br(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
-    no_args(args)?;
-    Ok(Value::from(
-        input
-            .to_str()
-            .replace("\r\n", "\n")
-            .replace('\n', "<br />\n"),
-    ))
+    let s = ctx.stringify(input)?;
+    if ctx.checked() {
+        ctx.charge_memory(s.len())?;
+        let len = s.len() - s.matches("\r\n").count();
+        ctx.reserve_string(len.saturating_add(s.matches('\n').count().saturating_mul(6)))?;
+    }
+    ctx.string_value(s.replace("\r\n", "\n").replace('\n', "<br />\n"))
 }
 
 /// Expands the back-references Ruby interprets in a `sub`/`gsub` replacement string, for the
@@ -425,32 +694,34 @@ fn expand_replacement(
     input: &str,
     start: usize,
     end: usize,
-    out: &mut String,
+    write: &mut impl FnMut(&str) -> Result<()>,
 ) -> Result<()> {
     if !replacement.contains('\\') {
-        out.push_str(replacement);
+        write(replacement)?;
         return Ok(());
     }
     let mut chars = replacement.chars().peekable();
     while let Some(c) = chars.next() {
         if c != '\\' {
-            out.push(c);
+            write(c.encode_utf8(&mut [0; 4]))?;
             continue;
         }
         match chars.peek() {
             Some('0' | '&') => {
-                out.push_str(&input[start..end]);
+                write(&input[start..end])?;
                 chars.next();
             }
             Some('`') => {
-                out.push_str(&input[..start]);
+                write(&input[..start])?;
                 chars.next();
             }
             Some('\'') => {
-                out.push_str(&input[end..]);
+                write(&input[end..])?;
                 chars.next();
             }
             Some('1'..='9' | '+') => {
+                // Empty groups still cost a step for every match.
+                write("")?;
                 chars.next();
             }
             Some('k') => {
@@ -458,71 +729,117 @@ fn expand_replacement(
                 if chars.peek() == Some(&'<') {
                     return Err(Error::internal());
                 }
-                out.push_str("\\k");
+                write("\\k")?;
             }
             Some('\\') => {
-                out.push('\\');
+                write("\\")?;
                 chars.next();
             }
-            _ => out.push('\\'),
+            _ => write("\\")?,
         }
     }
     Ok(())
 }
 
-fn gsub(input: &str, pattern: &str, replacement: &str, first_only: bool) -> Result<String> {
-    let mut out = String::with_capacity(input.len());
+fn substitute(
+    input: &str,
+    pattern: &str,
+    replacement: &str,
+    first_only: bool,
+    mut write: impl FnMut(&str) -> Result<()>,
+) -> Result<()> {
     if pattern.is_empty() {
         // An empty pattern matches between every character.
-        expand_replacement(replacement, input, 0, 0, &mut out)?;
+        expand_replacement(replacement, input, 0, 0, &mut write)?;
         if first_only {
-            out.push_str(input);
-            return Ok(out);
+            write(input)?;
+            return Ok(());
         }
         for (index, c) in input.char_indices() {
-            out.push(c);
+            write(c.encode_utf8(&mut [0; 4]))?;
             let at = index + c.len_utf8();
-            expand_replacement(replacement, input, at, at, &mut out)?;
+            expand_replacement(replacement, input, at, at, &mut write)?;
         }
-        return Ok(out);
+        return Ok(());
     }
     let mut pos = 0;
     while let Some(index) = input[pos..].find(pattern) {
         let start = pos + index;
         let end = start + pattern.len();
-        out.push_str(&input[pos..start]);
-        expand_replacement(replacement, input, start, end, &mut out)?;
+        write(&input[pos..start])?;
+        expand_replacement(replacement, input, start, end, &mut write)?;
         pos = end;
         if first_only {
             break;
         }
     }
-    out.push_str(&input[pos..]);
+    write(&input[pos..])?;
+    Ok(())
+}
+
+fn gsub(input: &str, pattern: &str, replacement: &str, first_only: bool) -> Result<String> {
+    let mut out = String::with_capacity(input.len());
+    substitute(input, pattern, replacement, first_only, |text| {
+        out.push_str(text);
+        Ok(())
+    })?;
     Ok(out)
 }
 
-fn replace_with(input: &Value, args: Args<'_>, min: usize, first_only: bool) -> Result<Value> {
+fn replace_with(
+    ctx: &Context,
+    input: &Value,
+    args: Args<'_>,
+    remove: bool,
+    first_only: bool,
+) -> Result<Value> {
     let args = ruby_args(args);
-    check_arity(&args, min, 2)?;
+    check_arity(&args, 1, if remove { 1 } else { 2 })?;
+    let input = ctx.stringify(input)?;
+    let pattern = ctx.stringify(&args[0])?;
     let replacement = args
         .get(1)
-        .map(|v| v.to_str().into_owned())
+        .map(|v| ctx.stringify(v))
+        .transpose()?
         .unwrap_or_default();
-    gsub(&input.to_str(), &args[0].to_str(), &replacement, first_only).map(Value::from)
+    if !ctx.checked() {
+        return gsub(&input, &pattern, &replacement, first_only).map(Value::from);
+    }
+    // A replacement may expand to the prefix or suffix at *each* match.
+    let mut out = String::new();
+    let mut append = |text: &str| {
+        if text.is_empty() {
+            return Ok(());
+        }
+        ctx.append_string(&mut out, text)
+    };
+    if ctx.checks_deadline() {
+        let mut writes = 0usize;
+        substitute(&input, &pattern, &replacement, first_only, |text| {
+            writes = writes.wrapping_add(1);
+            if writes.is_multiple_of(1024) {
+                ctx.check_time()?;
+            }
+            append(text)
+        })?;
+    } else {
+        substitute(&input, &pattern, &replacement, first_only, append)?;
+    }
+    ctx.string_value(out)
 }
 
-fn replace(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
-    replace_with(input, args, 1, false)
+fn replace(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
+    replace_with(ctx, input, args, false, false)
 }
 
-fn replace_first(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
-    replace_with(input, args, 1, true)
+fn replace_first(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
+    replace_with(ctx, input, args, false, true)
 }
 
 fn replace_last_str(input: &str, pattern: &str, replacement: &str) -> String {
     match input.rfind(pattern) {
         Some(index) => {
-            let mut out = String::with_capacity(input.len() + replacement.len());
+            let mut out = String::with_capacity(input.len() - pattern.len() + replacement.len());
             out.push_str(&input[..index]);
             out.push_str(replacement);
             out.push_str(&input[index + pattern.len()..]);
@@ -532,52 +849,74 @@ fn replace_last_str(input: &str, pattern: &str, replacement: &str) -> String {
     }
 }
 
-fn replace_last(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn replace_end(ctx: &Context, input: &Value, args: &[Value]) -> Result<Value> {
+    let input = ctx.stringify(input)?;
+    let pattern = ctx.stringify(&args[0])?;
+    let replacement = args
+        .get(1)
+        .map(|v| ctx.stringify(v))
+        .transpose()?
+        .unwrap_or_default();
+    if ctx.checked() {
+        let size = if input.contains(pattern.as_ref()) {
+            (input.len() - pattern.len()).saturating_add(replacement.len())
+        } else {
+            input.len()
+        };
+        ctx.reserve_string(size)?;
+    }
+    ctx.string_value(replace_last_str(&input, &pattern, &replacement))
+}
+
+fn replace_last(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 2, 2)?;
-    Ok(Value::from(replace_last_str(
-        &input.to_str(),
-        &args[0].to_str(),
-        &args[1].to_str(),
-    )))
+    replace_end(ctx, input, &args)
 }
 
-fn remove(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
-    let args = ruby_args(args);
-    check_arity(&args, 1, 1)?;
-    gsub(&input.to_str(), &args[0].to_str(), "", false).map(Value::from)
+fn remove(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
+    replace_with(ctx, input, args, true, false)
 }
 
-fn remove_first(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
-    let args = ruby_args(args);
-    check_arity(&args, 1, 1)?;
-    gsub(&input.to_str(), &args[0].to_str(), "", true).map(Value::from)
+fn remove_first(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
+    replace_with(ctx, input, args, true, true)
 }
 
-fn remove_last(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn remove_last(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 1, 1)?;
-    Ok(Value::from(replace_last_str(
-        &input.to_str(),
-        &args[0].to_str(),
-        "",
-    )))
+    replace_end(ctx, input, &args)
 }
 
-fn append(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
-    let args = ruby_args(args);
-    check_arity(&args, 1, 1)?;
-    let mut out = input.to_str().into_owned();
-    out.push_str(&args[0].to_str());
+fn concatenate(ctx: &Context, left: &Value, right: &Value) -> Result<Value> {
+    if !ctx.checked() {
+        let mut out = left.to_str().into_owned();
+        out.push_str(&right.to_str());
+        return Ok(Value::from(out));
+    }
+    let left = ctx.stringify(left)?;
+    let right = ctx.stringify(right)?;
+    let len = left.len().saturating_add(right.len());
+    // Debit both the work buffer and the Arc<str> before allocating either.
+    ctx.reserve_string(len)?;
+    ctx.charge_memory(len)?;
+    let mut out = String::with_capacity(len);
+    ctx.append_string(&mut out, &left)?;
+    ctx.append_string(&mut out, &right)?;
+    ctx.check_time()?;
     Ok(Value::from(out))
 }
 
-fn prepend(input: &Value, args: Args<'_>, _ctx: &Context) -> Result<Value> {
+fn append(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
     let args = ruby_args(args);
     check_arity(&args, 1, 1)?;
-    let mut out = args[0].to_str().into_owned();
-    out.push_str(&input.to_str());
-    Ok(Value::from(out))
+    concatenate(ctx, input, &args[0])
+}
+
+fn prepend(input: &Value, args: Args<'_>, ctx: &Context) -> Result<Value> {
+    let args = ruby_args(args);
+    check_arity(&args, 1, 1)?;
+    concatenate(ctx, &args[0], input)
 }
 
 pub(super) fn register(env: &mut Environment) {
@@ -629,11 +968,32 @@ mod tests {
 
     #[test]
     fn strips_html() {
-        assert_eq!(strip_html_str("<p>a <b>b</b></p>"), "a b");
-        assert_eq!(
-            strip_html_str("a<script>x</script>b<!-- c -->d<style>e</style>f"),
-            "abdf"
-        );
+        let ctx = Context::builder(Environment::standard_arc()).build();
+        for (input, expected) in [
+            ("<p>a <b>b</b></p>", "a b"),
+            ("a<script>x</script>b<!-- c -->d<style>e</style>f", "abdf"),
+            ("é<script>a<!--x-->b<style>c</style>", "éab"),
+            ("x<style><!--</style>y-->z", "xy-->z"),
+            ("a<b<!--x-->c>d<e", "ad<e"),
+        ] {
+            let stripped = strip_html_str(input, |s, pattern| Ok(s.find(pattern))).unwrap();
+            assert_eq!(stripped, expected);
+            assert_eq!(strip_html_timed(input, &ctx).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn strip_html_checks_time_during_short_and_long_searches() {
+        let ctx = Context::builder(Environment::standard_arc())
+            .limits(crate::RenderLimits {
+                time: Some(std::time::Duration::ZERO),
+                ..Default::default()
+            })
+            .build();
+        for input in ["<!---->".repeat(4096), "<script>".repeat(4096)] {
+            let error = strip_html_timed(&input, &ctx).unwrap_err();
+            assert_eq!(error.kind, crate::ErrorKind::ResourceLimit);
+        }
     }
 
     #[test]

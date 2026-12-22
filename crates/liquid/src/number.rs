@@ -153,6 +153,20 @@ pub fn to_integer(value: &Value) -> Result<i64, Error> {
     parse_strict_integer(&value.to_str()).ok_or_else(|| Error::argument("invalid integer"))
 }
 
+pub(crate) fn render_integer(ctx: &crate::Context, value: &Value) -> Result<i64, Error> {
+    if !ctx.checked() || matches!(value, Value::Int(_)) {
+        return to_integer(value);
+    }
+    // A collection's inspection starts with a bracket. It can never parse
+    // as an integer, and materialising it may dwarf the collection itself.
+    if matches!(value, Value::Array(_) | Value::Hash(_)) {
+        return Err(Error::argument("invalid integer"));
+    }
+    let text = ctx.stringify(value)?;
+    ctx.charge_memory(text.len().saturating_mul(2))?;
+    parse_strict_integer(&text).ok_or_else(|| Error::argument("invalid integer"))
+}
+
 /// Ruby's `Kernel#Integer` for strings, in base 10 with the usual prefixes.
 fn parse_strict_integer(s: &str) -> Option<i64> {
     let s = s.trim_matches(is_ruby_space);

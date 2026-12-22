@@ -156,6 +156,12 @@ impl Condition {
             ">" => compare(&left, &right)?.is_some_and(Ordering::is_gt),
             "<=" => compare(&left, &right)?.is_some_and(Ordering::is_le),
             ">=" => compare(&left, &right)?.is_some_and(Ordering::is_ge),
+            "contains" if ctx.checked() => match &left {
+                Value::Str(text) if !matches!(right, Value::Nil | Value::Bool(false)) => {
+                    text.contains(ctx.stringify(&right)?.as_ref())
+                }
+                _ => contains(&left, &right),
+            },
             "contains" => contains(&left, &right),
             other => return Err(Error::argument(format!("Unknown operator {other}"))),
         };

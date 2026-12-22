@@ -3,7 +3,7 @@
 use std::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,7 @@ use crate::profiler::Profiler;
 use crate::template::Template;
 use crate::value::{Object, Value};
 use crate::variable::FilterArgs;
+use crate::{ErrorMode, RenderBudget};
 
 /// The maximum nesting of scopes and partials, as in the reference implementation.
 pub const MAX_DEPTH: usize = 100;
@@ -55,19 +56,23 @@ impl Default for RenderLimits {
 }
 
 /// What a render spent of its [`RenderLimits`], shared by its sub-contexts.
-struct Budget {
-    limits: RenderLimits,
-    started: Instant,
+pub(crate) struct Budget {
+    pub(crate) config: RenderBudget,
+    pub(crate) checked: bool,
+    pub(crate) started: Instant,
+    pub(crate) memory: AtomicUsize,
     score: AtomicU64,
-    exceeded: AtomicBool,
+    pub(crate) exceeded: AtomicBool,
     /// Whether the error was printed: once, where the render stopped.
     reported: AtomicBool,
 }
 
 impl Budget {
-    fn new(limits: RenderLimits) -> Budget {
+    fn new(limits: RenderBudget) -> Budget {
         Budget {
-            limits,
+            checked: limits.checked(),
+            memory: AtomicUsize::new(0),
+            config: limits,
             started: Instant::now(),
             score: AtomicU64::new(0),
             exceeded: AtomicBool::new(false),
@@ -169,6 +174,8 @@ pub struct Shared {
     partials: Arc<dyn PartialLoader>,
     registers: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
     errors: Mutex<Vec<Error>>,
+    diagnostics: Option<Mutex<Vec<Error>>>,
+    fixed_now: bool,
     warnings: Mutex<Vec<String>>,
     /// The instant `'now'` resolves to. Fixing it makes renders reproducible; without it, `'now'`
     /// reads the clock each time, as Ruby's `Time.now` does.
@@ -180,7 +187,10 @@ pub struct Shared {
     /// Records what the render spends its time in, when it is asked to.
     profiler: Option<Arc<Profiler>>,
     /// What the render may still spend.
-    budget: Budget,
+    pub(crate) budget: Budget,
+    pub(crate) guarded: bool,
+    auto_escape: bool,
+    error_mode: ErrorMode,
 }
 
 pub struct ContextBuilder {
@@ -193,7 +203,11 @@ pub struct ContextBuilder {
     time_zone: Tz,
     template_name: Option<Arc<str>>,
     profiler: Option<Arc<Profiler>>,
-    limits: RenderLimits,
+    limits: RenderBudget,
+    collect_diagnostics: bool,
+    fixed_now: bool,
+    auto_escape: bool,
+    error_mode: ErrorMode,
 }
 
 impl ContextBuilder {
@@ -244,7 +258,17 @@ impl ContextBuilder {
         self
     }
 
+    /// Start a reproducible sequence of timestamps one nanosecond apart.
     pub fn now(mut self, now: DateTime<Utc>) -> Self {
+        self.fixed_now = false;
+        self.now = Some(now);
+        self
+    }
+
+    /// Freeze every read of now and today at this instant, including in partials.
+    /// Wall-clock render limits continue to use a monotonic clock.
+    pub fn fixed_now(mut self, now: DateTime<Utc>) -> Self {
+        self.fixed_now = true;
         self.now = Some(now);
         self
     }
@@ -266,8 +290,28 @@ impl ContextBuilder {
     }
 
     /// What the render may spend ([`RenderLimits::default`] otherwise).
-    pub fn limits(mut self, limits: RenderLimits) -> Self {
-        self.limits = limits;
+    pub fn limits(mut self, limits: impl Into<RenderBudget>) -> Self {
+        self.limits = limits.into();
+        self
+    }
+
+    /// Escape interpolated HTML text and quoted attributes. Literal template markup
+    /// and trusted host tags remain markup.
+    pub fn auto_escape(mut self, enabled: bool) -> Self {
+        self.auto_escape = enabled;
+        self
+    }
+
+    /// Choose how runtime failures are reported. Inline by default.
+    pub fn error_mode(mut self, mode: ErrorMode) -> Self {
+        self.error_mode = mode;
+        self
+    }
+
+    /// Collect located runtime diagnostics, including suppressed assignment
+    /// failures and warnings, without changing how they render.
+    pub fn collect_diagnostics(mut self, enabled: bool) -> Self {
+        self.collect_diagnostics = enabled;
         self
     }
 
@@ -279,12 +323,20 @@ impl ContextBuilder {
                 partials: self.partials,
                 registers: self.registers,
                 errors: Mutex::new(Vec::new()),
+                diagnostics: self.collect_diagnostics.then(Mutex::default),
+                fixed_now: self.fixed_now,
                 warnings: Mutex::new(Vec::new()),
                 now: self.now,
                 now_reads: AtomicU64::new(0),
                 time_zone: self.time_zone,
                 profiler: self.profiler,
+                guarded: self.limits.checked()
+                    || self.collect_diagnostics
+                    || self.auto_escape
+                    || self.error_mode == ErrorMode::Strict,
                 budget: Budget::new(self.limits),
+                auto_escape: self.auto_escape,
+                error_mode: self.error_mode,
             }),
             scopes: vec![HashMap::new()],
             environment: self.assigns,
@@ -296,6 +348,9 @@ impl ContextBuilder {
             for_stack: Vec::new(),
             ifchanged: None,
             template_name: self.template_name,
+            current_line: 0,
+            buffering: false,
+            capturing: false,
             base_depth: 0,
             include_disabled: false,
             scope: next_scope(),
@@ -321,6 +376,9 @@ pub struct Context {
     for_stack: Vec<Value>,
     ifchanged: Option<String>,
     pub template_name: Option<Arc<str>>,
+    pub(crate) current_line: u32,
+    pub(crate) buffering: bool,
+    pub(crate) capturing: bool,
     base_depth: usize,
     /// Set inside `render`, where `include` is not allowed.
     include_disabled: bool,
@@ -340,8 +398,21 @@ impl Context {
             time_zone: Tz::UTC,
             template_name: None,
             profiler: None,
-            limits: RenderLimits::default(),
+            limits: RenderBudget::default(),
+            collect_diagnostics: false,
+            fixed_now: false,
+            auto_escape: false,
+            error_mode: ErrorMode::Inline,
         }
+    }
+
+    pub fn error_mode(&self) -> ErrorMode {
+        self.shared.error_mode
+    }
+
+    /// Whether dynamic HTML text is escaped on output.
+    pub fn auto_escape(&self) -> bool {
+        self.shared.auto_escape
     }
 
     pub fn shared(&self) -> &Shared {
@@ -379,6 +450,9 @@ impl Context {
             for_stack: Vec::new(),
             ifchanged: None,
             template_name: self.template_name.clone(),
+            current_line: self.current_line,
+            buffering: self.buffering,
+            capturing: self.capturing,
             base_depth: self.base_depth + 1,
             include_disabled: self.include_disabled,
             scope: next_scope(),
@@ -420,12 +494,31 @@ impl Context {
             .is_some_and(|drop| drop.scope == self.scope)
     }
 
+    #[inline]
+    pub(crate) fn try_detach(&self, value: Value) -> Result<Value> {
+        if !self.is_self(&value) {
+            return Ok(value);
+        }
+        if self.checked() {
+            for scope in self.scopes.iter().chain([&self.environment]) {
+                for key in scope.keys() {
+                    self.charge_binding(key)?;
+                }
+            }
+        }
+        Ok(self.detach_self())
+    }
+
     /// Prepares a value that leaves this context, for a partial or a filter: `self` takes the
     /// variables it stands for along.
     pub fn detach(&self, value: Value) -> Value {
         if !self.is_self(&value) {
             return value;
         }
+        self.detach_self()
+    }
+
+    fn detach_self(&self) -> Value {
         let mut variables: HashMap<String, Value> = self
             .environment
             .iter()
@@ -548,7 +641,19 @@ impl Context {
 
     pub fn invoke_filter(&self, name: &str, input: &Value, args: &FilterArgs) -> Result<Value> {
         match self.shared.env.filter(name) {
+            Some(filter) if self.checked() => {
+                self.check_time()?;
+                let value = filter(input, args, self)?;
+                self.check_time()?;
+                if let Some(text) = value.as_str() {
+                    self.check_string(text.len())?;
+                }
+                Ok(value)
+            }
             Some(filter) => filter(input, args, self),
+            None if self.error_mode() == ErrorMode::Strict => {
+                Err(Error::argument(format!("unknown filter '{name}'")))
+            }
             None => {
                 self.warn(format!("unknown filter '{name}'"));
                 Ok(input.clone())
@@ -571,11 +676,11 @@ impl Context {
     }
 
     /// The time `'now'` stands for. On Shopify each read is a new `Time.now`, so two reads in a
-    /// render differ, down to `%N`. A fixed `now` keeps that: each read is one nanosecond after
-    /// the previous one, the same sequence at every render (a render would need a million reads
-    /// to move `%L`).
+    /// render differ, down to %N. ContextBuilder::now reproduces this by advancing
+    /// one nanosecond per read. ContextBuilder::fixed_now freezes all reads.
     pub fn now(&self) -> DateTime<Utc> {
         match self.shared.now {
+            Some(now) if self.shared.fixed_now => now,
             Some(now) => {
                 let reads = self.shared.now_reads.fetch_add(1, Ordering::Relaxed);
                 now + chrono::Duration::nanoseconds(i64::try_from(reads).unwrap_or(i64::MAX))
@@ -600,9 +705,10 @@ impl Context {
         }
         let before = budget.score.fetch_add(cost, Ordering::Relaxed);
         let after = before.saturating_add(cost);
-        let over_score = after > budget.limits.score;
+        let over_score = after > budget.config.limits.score;
         let over_time = before >> 12 != after >> 12
             && budget
+                .config
                 .limits
                 .time
                 .is_some_and(|time| budget.started.elapsed() > time);
@@ -639,10 +745,35 @@ impl Context {
         } else {
             error
         };
-        let error = error
+        let mut error = error
             .with_template(self.template_name.clone())
             .with_line(line);
-        let message = error.to_string();
+        if self.checked() && !error.kind.is_limit() {
+            // Reserve the error record and its formatted inline representation.
+            let bytes = size_of::<Error>()
+                .saturating_add(error.message.len().saturating_mul(2))
+                .saturating_add(error.template_name.as_ref().map_or(0, |name| name.len()));
+            if let Err(limit) = self.charge_memory(bytes) {
+                error = limit
+                    .with_template(self.template_name.clone())
+                    .with_line(line);
+            }
+        }
+        if let Err(limit) = self.diagnose(&error) {
+            error = limit
+                .with_template(self.template_name.clone())
+                .with_line(line);
+        }
+        let strict = self.error_mode() == ErrorMode::Strict;
+        let limit = error.kind.is_limit();
+        if strict || (limit && self.guarded()) {
+            self.shared.budget.exceeded.store(true, Ordering::Relaxed);
+        }
+        let message = if strict || (limit && error.kind != ErrorKind::ResourceLimit) {
+            String::new()
+        } else {
+            error.to_string()
+        };
         if let Ok(mut errors) = self.shared.errors.lock() {
             errors.push(error);
         }
@@ -651,15 +782,71 @@ impl Context {
 
     /// Records a non-fatal diagnostic (unknown filter, missing translation, ...).
     pub fn warn(&self, message: impl Into<String>) {
+        let message = message.into();
+        if self.checked()
+            && let Err(limit) =
+                self.charge_memory(message.len().saturating_add(size_of::<String>()))
+        {
+            self.handle_error(limit, self.current_line);
+            return;
+        }
+        if self.shared.diagnostics.is_some()
+            && let Err(limit) = self.diagnose(&Error::standard(message.clone()))
+        {
+            self.handle_error(limit, self.current_line);
+            return;
+        }
         let message = match &self.template_name {
-            Some(name) => format!("{name}: {}", message.into()),
-            None => message.into(),
+            Some(name) => format!("{name}: {message}"),
+            None => message,
         };
         if let Ok(mut warnings) = self.shared.warnings.lock()
             && !warnings.contains(&message)
         {
             warnings.push(message);
         }
+    }
+
+    pub(crate) fn diagnose(&self, error: &Error) -> Result<()> {
+        if let Some(diagnostics) = &self.shared.diagnostics {
+            // Leave room to report the terminal limit itself even when the budget is spent.
+            if !error.kind.is_limit() {
+                self.charge_memory(size_of::<Error>().saturating_add(error.message.len()))?;
+            }
+            if let Ok(mut entries) = diagnostics.lock() {
+                entries.push(
+                    error
+                        .clone()
+                        .with_line(self.current_line)
+                        .with_template(self.template_name.clone()),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// All collected occurrences in evaluation order. Empty unless enabled on the builder.
+    pub fn diagnostics(&self) -> Vec<Error> {
+        self.shared
+            .diagnostics
+            .as_ref()
+            .and_then(|d| d.lock().ok())
+            .map(|d| d.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn failure(&self) -> Option<Error> {
+        if !self.budget_exceeded() {
+            return None;
+        }
+        // A host tag may report another error after its body stopped. In inline
+        // mode, earlier non-fatal diagnostics do not count as failures.
+        let errors = self.shared.errors.lock().ok()?;
+        let first = match self.error_mode() {
+            ErrorMode::Strict => errors.first(),
+            ErrorMode::Inline => errors.iter().find(|error| error.kind.is_limit()),
+        };
+        Some(first.cloned().unwrap_or_else(Error::resource_limit))
     }
 
     /// The errors rendered so far, across this context and its sub-contexts.

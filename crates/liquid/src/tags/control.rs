@@ -26,6 +26,19 @@ struct If {
 }
 
 impl Tag for If {
+    fn visit(&self, visitor: &mut dyn crate::ast::Visitor, line: u32) {
+        for branch in &self.branches {
+            let mut next = branch.condition.as_ref();
+            while let Some(condition) = next {
+                crate::ast::walk_expr(visitor, &condition.left, line);
+                if let Some(expr) = &condition.right {
+                    crate::ast::walk_expr(visitor, expr, line);
+                }
+                next = condition.child.as_ref().map(|(_, child)| child.as_ref());
+            }
+        }
+    }
+
     fn render(&self, ctx: &mut Context, out: &mut String) -> Result<()> {
         for (index, branch) in self.branches.iter().enumerate() {
             let matches = match &branch.condition {
@@ -133,6 +146,17 @@ struct Case {
 }
 
 impl Tag for Case {
+    fn visit(&self, visitor: &mut dyn crate::ast::Visitor, line: u32) {
+        crate::ast::walk_expr(visitor, &self.left, line);
+        for branch in &self.branches {
+            if let CaseBranch::When { values, .. } = branch {
+                for expr in values {
+                    crate::ast::walk_expr(visitor, expr, line);
+                }
+            }
+        }
+    }
+
     fn render(&self, ctx: &mut Context, out: &mut String) -> Result<()> {
         let mut execute_else = true;
         for branch in &self.branches {
@@ -150,6 +174,9 @@ impl Tag for Case {
                         if equal(&self.left, &left, value, &right) {
                             execute_else = false;
                             body.render(ctx, out);
+                            if ctx.budget_exceeded() {
+                                return Ok(());
+                            }
                         }
                     }
                 }
@@ -501,7 +528,10 @@ impl Tag for IfChanged {
     fn render(&self, ctx: &mut Context, out: &mut String) -> Result<()> {
         let rendered = self.body.render_to_string(ctx);
         if ctx.ifchanged().as_deref() != Some(rendered.as_str()) {
-            out.push_str(&rendered);
+            if ctx.guarded() && ctx.budget_exceeded() {
+                return Ok(());
+            }
+            ctx.write_raw(out, &rendered)?;
             *ctx.ifchanged() = Some(rendered);
         }
         Ok(())
